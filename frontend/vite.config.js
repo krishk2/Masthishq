@@ -14,6 +14,12 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
       },
+      // Uploaded files (e.g. reminder photos) are served by the backend under /static
+      '/static': {
+        target: process.env.BACKEND_URL || 'http://localhost:7860',
+        changeOrigin: true,
+        secure: false,
+      },
     },
   },
   build: {

@@ -15,9 +15,11 @@ import {
     Trash2, 
     RefreshCw, 
     AlertCircle,
-    Users
+    Users,
+    Bell
 } from 'lucide-react';
 import CareCirclePanel from '../components/CareCirclePanel';
+import RemindersPanel from '../components/RemindersPanel';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer } from 'recharts';
 import AudioRecorder from '../components/AudioRecorder';
 import { memoryService } from '../services/memoryService';
@@ -549,8 +551,16 @@ const TaskTrackerView = () => {
     );
 };
 
+const DASHBOARD_TABS = [
+    { id: 'enroll', label: 'Enrollment', Icon: UserPlus },
+    { id: 'reminders', label: 'Reminders', Icon: Bell },
+    { id: 'tasks', label: 'Tasks', Icon: List },
+    { id: 'analytics', label: 'Analytics', Icon: Activity },
+    { id: 'circle', label: 'Care Circle', Icon: Users },
+];
+
 const CaregiverDashboard = ({ onSwitchToPatient }) => {
-    const [activeTab, setActiveTab] = useState('enroll'); // 'enroll' | 'analytics' | 'tasks'
+    const [activeTab, setActiveTab] = useState('enroll'); // one of DASHBOARD_TABS ids
 
     return (
         <div className="dashboard-container">
@@ -561,26 +571,23 @@ const CaregiverDashboard = ({ onSwitchToPatient }) => {
                         Patient View
                     </button>
                 )}
-                <div className={`tab ${activeTab === 'enroll' ? 'active' : ''}`} onClick={() => setActiveTab('enroll')}>
-                    <UserPlus size={20} />
-                    Enrollment
-                </div>
-                <div className={`tab ${activeTab === 'tasks' ? 'active' : ''}`} onClick={() => setActiveTab('tasks')}>
-                    <List size={20} />
-                    Tasks
-                </div>
-                <div className={`tab ${activeTab === 'analytics' ? 'active' : ''}`} onClick={() => setActiveTab('analytics')}>
-                    <Activity size={20} />
-                    Analytics
-                </div>
-                <div className={`tab ${activeTab === 'circle' ? 'active' : ''}`} onClick={() => setActiveTab('circle')}>
-                    <Users size={20} />
-                    Care Circle
-                </div>
+                {DASHBOARD_TABS.map((tab) => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        className={`tab ${activeTab === tab.id ? 'active' : ''}`}
+                        onClick={() => setActiveTab(tab.id)}
+                        aria-pressed={activeTab === tab.id}
+                    >
+                        <tab.Icon size={20} aria-hidden="true" />
+                        {tab.label}
+                    </button>
+                ))}
             </div>
 
             <div className="dashboard-content">
                 {activeTab === 'enroll' && <EnrollmentView />}
+                {activeTab === 'reminders' && <RemindersPanel />}
                 {activeTab === 'tasks' && <TaskTrackerView />}
                 {activeTab === 'analytics' && <AnalyticsView />}
                 {activeTab === 'circle' && <CareCirclePanel />}
@@ -615,9 +622,11 @@ const CaregiverDashboard = ({ onSwitchToPatient }) => {
                     color: #94a3b8;
                     transition: 0.2s;
                     border: 1px solid transparent;
+                    font: inherit;
                     font-size: 0.95rem;
                 }
                 .tab:hover { background: rgba(30, 41, 59, 0.8); color: white; }
+                .tab:focus-visible { outline: 3px solid #fbbf77; outline-offset: 2px; }
                 .tab.active {
                     background: #8b5cf6;
                     color: white;
