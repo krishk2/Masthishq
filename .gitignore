@@ -38,6 +38,7 @@ qdrant_storage/
 .agents/
 data/*.json
 data/.vapid_keys.json
+data/.secret_key
 
 .vscode/
 *.pt

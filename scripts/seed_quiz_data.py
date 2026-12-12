@@ -1,5 +1,10 @@
 import asyncio
 import os
+import sys
+from typing import Optional
+
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from scripts._circle import add_circle_args, resolve_circle
 import random
 from datetime import datetime, timedelta
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -10,6 +15,7 @@ from pydantic import BaseModel
 MONGO_URI = os.getenv("MONGO_URI")  # set MONGO_URI in .env; never hardcode credentials
 
 class MemoryQuiz(Document):
+    circle_id: Optional[str] = None
     patient_id: str
     caregiver_id: str
     timestamp: datetime
@@ -22,7 +28,7 @@ class MemoryQuiz(Document):
     class Settings:
         name = "memory_quizzes"
 
-async def seed():
+async def seed(circle_id: str, patient_email: str):
     try:
         from pymongo import AsyncMongoClient
         client = AsyncMongoClient(MONGO_URI)
@@ -44,7 +50,7 @@ async def seed():
         await init_beanie(database=db, document_models=[MemoryQuiz])
     
     # Check if data exists
-    count = await MemoryQuiz.count()
+    count = await MemoryQuiz.find({"circle_id": circle_id}).count()
     if count > 5:
         print("Data already exists. Skipping seed.")
         return
@@ -52,7 +58,6 @@ async def seed():
     print("Seeding Memory Quiz Data...")
     
     # Mock Patient
-    patient_email = "test@patient.com" # Or whatever the user logs in as
     caregiver_email = "admin@caregiver.com"
     
     # Generate last 7 days of data
@@ -77,6 +82,7 @@ async def seed():
         q, exp, act, score = random.choice(questions)
         
         quiz = MemoryQuiz(
+            circle_id=circle_id,
             patient_id=patient_email, # This needs to match the logged in user's email if possible, or we just rely on 'get_stats' fetching by patient_id if provided.
             # actually app uses current_user.email. 
             # I'll use a generic one, and the user might need to create a user with this email or I update the script to ask.
@@ -102,4 +108,8 @@ async def seed():
     print(f"Seeded {len(quizzes)} quiz records.")
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    import argparse
+    parser = add_circle_args(argparse.ArgumentParser(description="Seed demo quiz results into one care circle"))
+    parser.add_argument("--patient", default="test@patient.com", help="Patient email the results belong to")
+    args = parser.parse_args()
+    asyncio.run(seed(resolve_circle(args), args.patient.lower()))

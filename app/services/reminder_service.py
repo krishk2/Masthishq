@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from app.core.config import settings
-from app.db.qdrant import get_qdrant_client, init_qdrant_collections
+from app.db.qdrant import get_qdrant_client, init_qdrant_collections, circle_filter, require_circle, CIRCLE_KEY
 
 SUBSCRIPTION_FILE = Path("data/push_subscriptions.json")
 VAPID_CACHE_FILE = Path("data/.vapid_keys.json")
@@ -141,13 +141,22 @@ class ReminderService:
 
     # --- Subscription Management ---
 
-    def add_subscription(self, subscription_info: dict) -> dict:
-        """Save push subscription to both local file store and Qdrant."""
+    def add_subscription(self, subscription_info: dict, circle_id: str, user_id: str) -> dict:
+        """Save a device's push subscription for one user and care circle (local file + Qdrant)."""
+        require_circle(circle_id)
         if not subscription_info or not subscription_info.get("endpoint"):
             return {"status": "error", "message": "Invalid subscription object"}
 
         endpoint = subscription_info.get("endpoint")
         sub_id = str(uuid.uuid5(uuid.NAMESPACE_URL, endpoint))
+        # Keep only what webpush needs, plus the owner. Re-subscribing a device
+        # (e.g. after a different user signs in on it) moves it to the new owner.
+        subscription_info = {
+            "endpoint": endpoint,
+            "keys": subscription_info.get("keys") or {},
+            CIRCLE_KEY: circle_id,
+            "user_id": user_id,
+        }
 
         # 1. Save to local persistent file store
         try:
@@ -194,8 +203,9 @@ class ReminderService:
         except Exception as e:
             print(f"Error writing local subscriptions: {e}", flush=True)
 
-    def get_subscriptions(self) -> List[dict]:
-        """Fetch all unique subscriptions from local store and Qdrant."""
+    def get_subscriptions(self, circle_id: str) -> List[dict]:
+        """Push subscriptions registered by members of one care circle."""
+        require_circle(circle_id)
         all_subs: Dict[str, dict] = {}
 
         # 1. Read local file
@@ -210,6 +220,7 @@ class ReminderService:
             try:
                 res = self.client.scroll(
                     collection_name="push_subscriptions",
+                    scroll_filter=circle_filter(circle_id),
                     limit=200,
                     with_payload=True
                 )
@@ -219,7 +230,8 @@ class ReminderService:
             except Exception as e:
                 print(f"DEBUG: Qdrant subscription fetch note: {e}", flush=True)
 
-        return list(all_subs.values())
+        # Subscriptions saved before care circles existed have no owner: never use them.
+        return [s for s in all_subs.values() if s.get(CIRCLE_KEY) == circle_id]
 
     def remove_subscription(self, endpoint: str):
         """Remove invalid or expired push subscription."""
@@ -235,15 +247,15 @@ class ReminderService:
 
     # --- Push Notifications ---
 
-    def send_push_notification(self, title: str, body: str, image_url: str = None) -> dict:
-        """Send Web Push Notification to all active subscribers."""
+    def send_push_notification(self, title: str, body: str, circle_id: str, image_url: str = None) -> dict:
+        """Send a Web Push notification to the devices of one care circle."""
         self.ensure_vapid_keys()
 
         if not settings.VAPID_PRIVATE_KEY:
             print("❌ Cannot send push: VAPID_PRIVATE_KEY is missing.", flush=True)
             return {"status": "error", "message": "VAPID keys not configured", "sent": 0}
 
-        subscriptions = self.get_subscriptions()
+        subscriptions = self.get_subscriptions(circle_id)
         if not subscriptions:
             print("ℹ️ No push subscribers registered yet.", flush=True)
             return {"status": "no_subscribers", "sent": 0}
@@ -268,7 +280,7 @@ class ReminderService:
             endpoint = sub.get("endpoint")
             try:
                 webpush(
-                    subscription_info=sub,
+                    subscription_info={"endpoint": endpoint, "keys": sub.get("keys") or {}},
                     data=payload,
                     vapid_private_key=settings.VAPID_PRIVATE_KEY,
                     vapid_claims={"sub": claims_email}
@@ -289,17 +301,19 @@ class ReminderService:
 
         return {"status": "success", "sent": sent_count, "failed": failed_count, "total": len(subscriptions)}
 
-    def send_test_notification(self) -> dict:
-        """Send an immediate test notification."""
+    def send_test_notification(self, circle_id: str) -> dict:
+        """Send an immediate test notification to one care circle."""
         return self.send_push_notification(
             title="Masthishq Reminder 🔔",
-            body="Notifications are working successfully on this device!"
+            body="Notifications are working successfully on this device!",
+            circle_id=circle_id
         )
 
     # --- Reminder Management ---
 
-    def add_reminder(self, text: str, due_time: str = None) -> dict:
-        """Store a new text reminder."""
+    def add_reminder(self, text: str, due_time: str = None, circle_id: str = None, user_id: str = None) -> dict:
+        """Store a new text reminder for a care circle."""
+        require_circle(circle_id)
         self.load_model()
         reminder_id = str(uuid.uuid4())
         embedding = self._encode_text(text)
@@ -309,7 +323,9 @@ class ReminderService:
             "text": text,
             "due_time": due_time,
             "created_at": time.time(),
-            "status": "pending"
+            "status": "pending",
+            "created_by": user_id,
+            CIRCLE_KEY: circle_id
         }
 
         if self.client:
@@ -324,8 +340,10 @@ class ReminderService:
 
         return {"id": reminder_id, "text": text, "status": "stored", "due_time": due_time}
 
-    def add_reminder_with_image(self, text: str, image_url: str = None, due_time: str = None) -> dict:
-        """Store a reminder with an optional image."""
+    def add_reminder_with_image(self, text: str, image_url: str = None, due_time: str = None,
+                                circle_id: str = None, user_id: str = None) -> dict:
+        """Store a reminder with an optional image for a care circle."""
+        require_circle(circle_id)
         self.load_model()
         reminder_id = str(uuid.uuid4())
         embedding = self._encode_text(text)
@@ -336,7 +354,9 @@ class ReminderService:
             "image_url": image_url,
             "due_time": due_time,
             "created_at": time.time(),
-            "status": "pending"
+            "status": "pending",
+            "created_by": user_id,
+            CIRCLE_KEY: circle_id
         }
 
         if self.client:
@@ -349,21 +369,21 @@ class ReminderService:
 
         return {"id": reminder_id, "text": text, "image_url": image_url, "status": "stored", "due_time": due_time}
 
-    def get_reminders(self, query: str = None, top_k: int = 10) -> List[dict]:
-        """Fetch pending reminders, ensuring each result includes the reminder ID."""
+    def get_reminders(self, query: str = None, top_k: int = 10, circle_id: str = None) -> List[dict]:
+        """Fetch one care circle's pending reminders, each including its ID."""
+        require_circle(circle_id)
         self.load_model()
         if not self.client:
             return []
 
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        from qdrant_client.models import FieldCondition, MatchValue
+        pending_here = circle_filter(circle_id, FieldCondition(key="status", match=MatchValue(value="pending")))
 
         if not query:
             try:
                 res = self.client.scroll(
                     collection_name=self.collection_name,
-                    scroll_filter=Filter(
-                        must=[FieldCondition(key="status", match=MatchValue(value="pending"))]
-                    ),
+                    scroll_filter=pending_here,
                     limit=top_k,
                     with_payload=True
                 )
@@ -383,9 +403,7 @@ class ReminderService:
                 collection_name=self.collection_name,
                 query=embedding,
                 limit=top_k,
-                query_filter=Filter(
-                    must=[FieldCondition(key="status", match=MatchValue(value="pending"))]
-                )
+                query_filter=pending_here
             )
             results = []
             for hit in search_result.points:
@@ -410,15 +428,40 @@ class ReminderService:
         scheduler.start()
         print("⏰ Reminder Scheduler Started (every 30s).", flush=True)
 
-    def check_due_reminders(self):
-        """Job to check pending reminders and trigger push notifications."""
+    def _pending_reminders_all_circles(self, limit: int = 200) -> List[dict]:
+        """Scheduler only: pending reminders across every circle (each keeps its circle_id)."""
+        self.load_model()
+        if not self.client:
+            return []
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
         try:
-            reminders = self.get_reminders(top_k=50)
-            now = time.time()
+            res = self.client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=Filter(must=[FieldCondition(key="status", match=MatchValue(value="pending"))]),
+                limit=limit,
+                with_payload=True
+            )
+        except Exception as e:
+            print(f"DEBUG: pending reminder scan note: {e}", flush=True)
+            return []
+        return [{**(p.payload or {}), "id": p.id} for p in res[0]]
+
+    def check_due_reminders(self, circle_id: str = None):
+        """
+        Check pending reminders and push each one to its own care circle's devices.
+        With circle_id, only that circle's reminders are checked (manual trigger).
+        """
+        try:
+            if circle_id:
+                reminders = self.get_reminders(top_k=50, circle_id=circle_id)
+            else:
+                reminders = self._pending_reminders_all_circles()
 
             for r in reminders:
                 rid = r.get("id")
-                if not rid:
+                owner = r.get(CIRCLE_KEY)
+                if not rid or not owner:
+                    # Legacy reminder with no care circle: never broadcast it.
                     continue
 
                 text = r.get("text", "Medicine Reminder")
@@ -428,6 +471,7 @@ class ReminderService:
                 self.send_push_notification(
                     title="Medicine Reminder",
                     body=text,
+                    circle_id=owner,
                     image_url=image_url
                 )
 

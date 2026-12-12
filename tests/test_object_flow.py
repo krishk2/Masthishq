@@ -6,6 +6,17 @@ import os
 # Use the generated artifact path
 IMG_PATH = r"C:\Users\Krish\.gemini\antigravity\brain\c4cf28c3-7dcb-4eb5-b929-90035746f34b\medicine_box_1768902160191.png"
 
+from types import SimpleNamespace
+from app.services.auth_service import Scope, get_scope
+
+# Every endpoint is scoped to the signed-in user's care circle; run as a fixed test user.
+TEST_SCOPE = Scope(
+    user=SimpleNamespace(role="caregiver", preferred_name="Tester", full_name="Tester", email="tester@example.com"),
+    user_id="test-user",
+    circle_id="test-circle",
+)
+app.dependency_overrides[get_scope] = lambda: TEST_SCOPE
+
 client = TestClient(app)
 
 def test_object_flow():

@@ -28,14 +28,23 @@ class Settings(BaseSettings):
     MONGO_URI: Optional[str] = None
     SECRET_KEY: Optional[str] = None
 
+    # "Sign in with Google": OAuth 2.0 Web client ID from Google Cloud Console
+    # (APIs & Services > Credentials). Leave unset to hide the Google button.
+    GOOGLE_CLIENT_ID: Optional[str] = None
+
+    # Keep the public demo accounts shown on the login page working
+    # (patient@example.com / caregiver@example.com, password "password123",
+    # sharing one care circle). Turn off for a real deployment.
+    DEMO_ACCOUNTS: bool = False
+
     # Validators to strip accidental whitespace/newlines
     from pydantic import field_validator
-    
-    @field_validator("QDRANT_API_KEY", "GROQ_API_KEY", "QDRANT_URL", mode="before")
+
+    @field_validator("QDRANT_API_KEY", "GROQ_API_KEY", "QDRANT_URL", "GOOGLE_CLIENT_ID", "SECRET_KEY", mode="before")
     @classmethod
     def strip_whitespace(cls, v: Optional[str]) -> Optional[str]:
         if v and isinstance(v, str):
-            return v.strip()
+            return v.strip() or None
         return v
 
     def get_qdrant_url(self) -> str:

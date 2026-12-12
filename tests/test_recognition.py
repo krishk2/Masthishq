@@ -9,6 +9,17 @@ sys.path.insert(0, os.getcwd())
 
 from app.main import app
 
+from types import SimpleNamespace
+from app.services.auth_service import Scope, get_scope
+
+# Every endpoint is scoped to the signed-in user's care circle; run as a fixed test user.
+TEST_SCOPE = Scope(
+    user=SimpleNamespace(role="caregiver", preferred_name="Tester", full_name="Tester", email="tester@example.com"),
+    user_id="test-user",
+    circle_id="test-circle",
+)
+app.dependency_overrides[get_scope] = lambda: TEST_SCOPE
+
 client = TestClient(app)
 DATA_DIR = Path("Convolve/photo/voxceleb_data")
 

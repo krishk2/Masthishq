@@ -11,18 +11,20 @@ except Exception as e:
     use_testclient = False
 
 BASE_URL = "http://localhost:8000/api/v1"
+# Reminder endpoints need a signed-in user: export MASTHISHQ_TOKEN=<access token from /auth/login>
+HEADERS = {"Authorization": f"Bearer {os.getenv('MASTHISHQ_TOKEN', '')}"}
 
 def api_get(path):
     if use_testclient:
-        return client.get(f"/api/v1{path}")
+        return client.get(f"/api/v1{path}", headers=HEADERS)
     import requests
-    return requests.get(f"{BASE_URL}{path}")
+    return requests.get(f"{BASE_URL}{path}", headers=HEADERS)
 
 def api_post(path, json=None, data=None, files=None):
     if use_testclient:
-        return client.post(f"/api/v1{path}", json=json, data=data, files=files)
+        return client.post(f"/api/v1{path}", json=json, data=data, files=files, headers=HEADERS)
     import requests
-    return requests.post(f"{BASE_URL}{path}", json=json, data=data, files=files)
+    return requests.post(f"{BASE_URL}{path}", json=json, data=data, files=files, headers=HEADERS)
 
 def test_vapid_key():
     print("Testing VAPID Key Endpoint...")

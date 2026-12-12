@@ -315,6 +315,18 @@
             ? '/api/v1'
             : '/api/v1';
 
+        // Enrolments are saved to the signed-in user's care circle. This page
+        // shares the token the main app stores after sign-in (same origin).
+        function authHeaders() {
+            const token = localStorage.getItem('token');
+            return token ? { Authorization: `Bearer ${token}` } : {};
+        }
+        function requireSignIn(res) {
+            if (res.status === 401) {
+                throw new Error('Please sign in to Masthishq first (open the app, sign in, then come back to this page).');
+            }
+        }
+
         // Person State
         let personStream = null;
         let personBlob = null;
@@ -519,8 +531,10 @@
             try {
                 const res = await fetch(`${API_BASE}/remember/person`, {
                     method: 'POST',
+                    headers: authHeaders(),
                     body: formData
                 });
+                requireSignIn(res);
                 const data = await res.json();
                 if (!res.ok) {
                     throw new Error(data.detail || 'Enrollment failed');
@@ -566,8 +580,10 @@
             try {
                 const res = await fetch(`${API_BASE}/remember/object`, {
                     method: 'POST',
+                    headers: authHeaders(),
                     body: formData
                 });
+                requireSignIn(res);
                 const data = await res.json();
                 if (!res.ok) {
                     throw new Error(data.detail || 'Object enrollment failed');

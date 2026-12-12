@@ -8,6 +8,7 @@ sys.path.append(os.getcwd())
 
 from app.services.memory_service import memory_service
 from app.services.object_service import detector
+from scripts._circle import circle_from_cli
 from tqdm import tqdm
 
 BASE_DIR = r"c:\Users\Krish\Downloads\Convolve\MYNursingHome"
@@ -50,7 +51,7 @@ LOCATION_MAP = {
     "water_dispencer": "Corridor B"
 }
 
-def train_objects():
+def train_objects(circle_id: str):
     print("--- Training Object Memory ---")
     
     # Iterate Categories
@@ -89,7 +90,8 @@ def train_objects():
                 memory_service.store_object_memory(
                     object_id=str(uuid.uuid4()),
                     embedding=embedding,
-                    metadata=metadata
+                    metadata=metadata,
+                    circle_id=circle_id
                 )
                 total_stored += 1
                 
@@ -99,4 +101,4 @@ def train_objects():
     print(f"--- Training Complete. Stored {total_stored} objects. ---")
 
 if __name__ == "__main__":
-    train_objects()
+    train_objects(circle_from_cli("Enroll nursing-home object photos into one care circle"))

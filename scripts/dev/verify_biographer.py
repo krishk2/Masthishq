@@ -2,8 +2,9 @@ import asyncio
 import os
 from app.services.llm_service import llm_service
 from app.services.biographer_service import biographer_service
+from scripts._circle import circle_from_cli
 
-async def test_biographer():
+async def test_biographer(circle_id: str):
     print("\n--- Testing Biographer Agent ---")
     
     # 1. Test Gap Detection & Question Generation
@@ -28,8 +29,8 @@ async def test_biographer():
     
     # 4. Test Process Answer
     print("4. Processing Answer...")
-    response = biographer_service.process_answer("St. Mary's", "school_name")
+    response = biographer_service.process_answer("St. Mary's", "school_name", circle_id)
     print(f"   Response: {response}")
 
 if __name__ == "__main__":
-    asyncio.run(test_biographer())
+    asyncio.run(test_biographer(circle_from_cli("Exercise the biographer agent")))

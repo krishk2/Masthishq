@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 from PIL import Image
 
-from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Form
+from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Form, Depends
 from fastapi.concurrency import run_in_threadpool
 
 from app.services.face_service import face_service
@@ -16,6 +16,7 @@ from app.services.memory_service import memory_service
 from app.services.avatar_service import avatar_service
 from app.services.llm_service import llm_service
 from app.services.semantic_memory import semantic_memory
+from app.services.auth_service import Scope, get_scope
 
 router = APIRouter(tags=["Recognition & Memory"])
 
@@ -27,6 +28,16 @@ ENROLL_DIR.mkdir(parents=True, exist_ok=True)
 
 AUDIO_ENROLL_DIR = Path("audio/enrolled")
 AUDIO_ENROLL_DIR.mkdir(parents=True, exist_ok=True)
+
+def _circle_dir(base: Path, circle_id: str) -> Path:
+    """Enrolment media is stored per care circle."""
+    path = base / circle_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+def _safe_name(name: str) -> str:
+    """File-system safe version of a person's name."""
+    return "".join(ch if ch.isalnum() else "_" for ch in name)[:60] or "person"
 
 def encode_image_base64(image_path: str) -> Optional[str]:
     """Resize and encode image to base64 for cloud payload storage."""
@@ -42,7 +53,7 @@ def encode_image_base64(image_path: str) -> Optional[str]:
         return None
 
 @router.post("/recognize/person")
-async def recognize_person(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def recognize_person(background_tasks: BackgroundTasks, file: UploadFile = File(...), scope: Scope = Depends(get_scope)):
     """Receive an image, detect faces, search Qdrant for identity."""
     file_id = str(uuid.uuid4())
     ext = Path(file.filename).suffix
@@ -57,7 +68,7 @@ async def recognize_person(background_tasks: BackgroundTasks, file: UploadFile =
         if not embedding:
             return {"status": "no_face_detected", "person": None}
             
-        matches = await run_in_threadpool(memory_service.search_face, embedding)
+        matches = await run_in_threadpool(memory_service.search_face, embedding, scope.circle_id)
         
         if matches:
             best_match = matches[0]
@@ -96,15 +107,17 @@ async def remember_person(
     age: int = Form(None),
     file: UploadFile = File(...),
     audio_file: UploadFile = File(None)
+,
+    scope: Scope = Depends(get_scope)
 ):
     """Enroll a new person with optional voice sample."""
     file_id = str(uuid.uuid4())
-    filename = f"{name.replace(' ', '_')}_{file_id}.jpg"
-    perm_path = ENROLL_DIR / filename
+    filename = f"{_safe_name(name)}_{file_id}.jpg"
+    perm_path = _circle_dir(ENROLL_DIR, scope.circle_id) / filename
     
     audio_b64 = None
     if audio_file:
-        audio_path = AUDIO_ENROLL_DIR / f"{name.replace(' ', '_')}_{file_id}.webm"
+        audio_path = _circle_dir(AUDIO_ENROLL_DIR, scope.circle_id) / f"{_safe_name(name)}_{file_id}.webm"
         try:
             with open(audio_path, "wb") as buffer:
                 shutil.copyfileobj(audio_file.file, buffer)
@@ -142,7 +155,8 @@ async def remember_person(
             memory_service.store_face_memory,
             person_id=name.replace(" ", "_"),
             embedding=embedding,
-            metadata=metadata
+            metadata=metadata,
+            circle_id=scope.circle_id
         )
 
         # Cross-index to Qdrant text_knowledge for semantic search
@@ -153,7 +167,8 @@ async def remember_person(
                     "name": name,
                     "relation": relation,
                     "notes": notes or f"This is {name}, your {relation}."
-                }
+                },
+                scope.circle_id
             )
         except Exception as q_err:
             print(f"Note: Could not cross-index person to text_knowledge: {q_err}", flush=True)
@@ -174,15 +189,17 @@ async def remember_patient(
     age: int = Form(None),
     file: UploadFile = File(...),
     audio_file: UploadFile = File(None)
+,
+    scope: Scope = Depends(get_scope)
 ):
     """Enroll a new PATIENT/Person via Caregiver (Stored in 'patients' collection)."""
     file_id = str(uuid.uuid4())
-    filename = f"{name.replace(' ', '_')}_{file_id}.jpg"
-    perm_path = ENROLL_DIR / filename
+    filename = f"{_safe_name(name)}_{file_id}.jpg"
+    perm_path = _circle_dir(ENROLL_DIR, scope.circle_id) / filename
     
     audio_b64 = None
     if audio_file:
-        audio_path = AUDIO_ENROLL_DIR / f"{name.replace(' ', '_')}_{file_id}.webm"
+        audio_path = _circle_dir(AUDIO_ENROLL_DIR, scope.circle_id) / f"{_safe_name(name)}_{file_id}.webm"
         try:
             with open(audio_path, "wb") as buffer:
                 shutil.copyfileobj(audio_file.file, buffer)
@@ -220,7 +237,8 @@ async def remember_patient(
             memory_service.store_patient_memory,
             person_id=name.replace(" ", "_"),
             embedding=embedding,
-            metadata=metadata
+            metadata=metadata,
+            circle_id=scope.circle_id
         )
 
         # Cross-index to Qdrant text_knowledge for semantic search
@@ -231,7 +249,8 @@ async def remember_patient(
                     "name": name,
                     "relation": relation,
                     "notes": notes or f"This is {name}, your {relation}."
-                }
+                },
+                scope.circle_id
             )
         except Exception as q_err:
             print(f"Note: Could not cross-index patient to text_knowledge: {q_err}", flush=True)
@@ -248,11 +267,12 @@ async def remember_object(
     background_tasks: BackgroundTasks,
     name: str = Form(...),
     notes: str = Form(None),
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    scope: Scope = Depends(get_scope)
 ):
     """Register a new personal object (e.g. Medicine Box)."""
     file_id = str(uuid.uuid4())
-    temp_path = TEMP_DIR / f"{file_id}_{file.filename}"
+    temp_path = TEMP_DIR / f"{file_id}{Path(file.filename or '').suffix[:8]}"
     
     try:
         with open(temp_path, "wb") as buffer:
@@ -270,7 +290,8 @@ async def remember_object(
                 "type": "object",
                 "notes": notes or f"This is your {name}.",
                 "image_base64": img_b64
-            }
+            },
+            circle_id=scope.circle_id
         )
 
         # Cross-index to Qdrant text_knowledge for semantic search
@@ -281,7 +302,8 @@ async def remember_object(
                     "name": name,
                     "relation": "Personal Belonging",
                     "notes": notes or f"This is your {name}."
-                }
+                },
+                scope.circle_id
             )
         except Exception as q_err:
             print(f"Note: Could not cross-index object to text_knowledge: {q_err}", flush=True)
@@ -293,17 +315,17 @@ async def remember_object(
             temp_path.unlink()
 
 @router.post("/find/object")
-async def find_object(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def find_object(background_tasks: BackgroundTasks, file: UploadFile = File(...), scope: Scope = Depends(get_scope)):
     """Identify a specific personal object."""
     file_id = str(uuid.uuid4())
-    temp_path = TEMP_DIR / f"{file_id}_{file.filename}"
+    temp_path = TEMP_DIR / f"{file_id}{Path(file.filename or '').suffix[:8]}"
     
     try:
         with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
             
         embedding = await run_in_threadpool(object_service.generate_embedding, str(temp_path))
-        matches = await run_in_threadpool(memory_service.search_object, embedding)
+        matches = await run_in_threadpool(memory_service.search_object, embedding, scope.circle_id)
         
         if matches and matches[0].score > 0.6:
             best = matches[0]
@@ -329,40 +351,22 @@ async def find_object(background_tasks: BackgroundTasks, file: UploadFile = File
         if temp_path.exists():
             temp_path.unlink()
 
+@router.get("/memory/list")
 @router.get("/debug/names")
-async def debug_names():
-    """List all entities enrolled across all Qdrant collections."""
-    try:
-        if not memory_service.client:
-            memory_service.load_model()
-        if not memory_service.client:
-            return {"error": "Qdrant client offline"}
-            
-        summary = {}
-        for col in ["faces", "patients", "objects", "text_knowledge"]:
-            try:
-                res = memory_service.client.scroll(
-                    collection_name=col,
-                    limit=100,
-                    with_payload=True
-                )
-                points = res[0]
-                summary[col] = [
-                    {k: v for k, v in (p.payload or {}).items() if k not in ["image_base64", "audio_base64"]}
-                    for p in points
-                ]
-            except Exception as ce:
-                summary[col] = f"Error: {ce}"
-        return summary
-    except Exception as e:
-        return {"error": str(e)}
+async def list_memories(scope: Scope = Depends(get_scope)):
+    """Everything enrolled in the caller's care circle (people, objects, facts), without media."""
+    result = await run_in_threadpool(memory_service.list_memories, scope.circle_id)
+    if not result:
+        return {"error": "Qdrant client offline"}
+    return result
 
 @router.post("/vlm/describe")
 async def describe_scene(
     file: Optional[UploadFile] = File(None),
     image_base64: Optional[str] = Form(None),
     prompt: str = Form("What is in front of me?"),
-    detected_objects: Optional[str] = Form(None)
+    detected_objects: Optional[str] = Form(None),
+    scope: Scope = Depends(get_scope)
 ):
     """
     Multimodal Vision-Language Query (VLM).
@@ -372,7 +376,7 @@ async def describe_scene(
     try:
         if file:
             file_id = str(uuid.uuid4())
-            temp_path = TEMP_DIR / f"{file_id}_{file.filename}"
+            temp_path = TEMP_DIR / f"{file_id}{Path(file.filename or '').suffix[:8]}"
             with open(temp_path, "wb") as buffer:
                 shutil.copyfileobj(file.file, buffer)
 

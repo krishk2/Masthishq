@@ -7,10 +7,11 @@ export const taskService = {
     return response.data;
   },
 
-  async generateTasks(patientId = 'test_patient', numMessages = 20) {
-    const response = await apiClient.post(
-      `/caregiver/tasks/generate?patient_id=${encodeURIComponent(patientId)}&num_messages=${numMessages}`
-    );
+  // Suggests tasks from recent conversations in the caregiver's care circle.
+  async generateTasks(patientId = null, numMessages = 20) {
+    const params = new URLSearchParams({ num_messages: String(numMessages) });
+    if (patientId) params.set('patient_id', patientId);
+    const response = await apiClient.post(`/caregiver/tasks/generate?${params}`);
     return response.data;
   },
 

@@ -95,6 +95,44 @@ def init_qdrant_collections(client):
             except Exception as e:
                 print(f"DEBUG: Could not initialize collection '{col_name}': {e}", flush=True)
 
+        # Every read is filtered by circle_id (and a few by other fields), so
+        # index them on Qdrant server; embedded/local mode ignores indexes.
+        if settings.QDRANT_MODE != "local":
+            for field in [CIRCLE_KEY, *EXTRA_KEYWORD_INDEXES.get(col_name, [])]:
+                try:
+                    client.create_payload_index(
+                        collection_name=col_name,
+                        field_name=field,
+                        field_schema="keyword"
+                    )
+                except Exception as e:
+                    print(f"DEBUG: index note for '{col_name}.{field}': {e}", flush=True)
+
+
+CIRCLE_KEY = "circle_id"
+
+# Other payload fields used in filters, per collection.
+EXTRA_KEYWORD_INDEXES = {
+    "text_knowledge": ["name", "type", "user_id"],
+    "reminders": ["status"],
+}
+
+
+def require_circle(circle_id: Optional[str]) -> str:
+    """Refuse to touch stored data without a care circle, so no query can run unscoped."""
+    if not circle_id or not isinstance(circle_id, str):
+        raise ValueError("circle_id is required for every data access")
+    return circle_id
+
+
+def circle_filter(circle_id: str, *conditions):
+    """Qdrant filter restricting results to one care circle, plus any extra conditions."""
+    from qdrant_client.models import Filter, FieldCondition, MatchValue
+    return Filter(must=[
+        FieldCondition(key=CIRCLE_KEY, match=MatchValue(value=require_circle(circle_id))),
+        *conditions,
+    ])
+
 def close_qdrant():
     """Close Qdrant client connection if applicable."""
     global _qdrant_client

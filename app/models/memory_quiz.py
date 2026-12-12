@@ -7,6 +7,7 @@ from pydantic import Field
 from app.schemas.quiz import QuizSubmission
 
 class MemoryQuiz(Document):
+    circle_id: Optional[str] = None  # Care circle that owns this result
     patient_id: str  # Associated Patient (or User ID)
     caregiver_id: str # Who administered/generated it
     timestamp: datetime = Field(default_factory=datetime.now)

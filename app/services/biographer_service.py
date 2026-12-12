@@ -49,16 +49,16 @@ class BiographerService:
         question = llm_service.generate_response("Generate question", {"name": user_name}, override_prompt=prompt)
         return question
 
-    def process_answer(self, user_text: str, topic: str):
+    def process_answer(self, user_text: str, topic: str, circle_id: str, name: str = "User"):
         """
-        Extracts the fact from the answer and saves it.
+        Extracts the fact from the answer and saves it to the speaker's care circle.
         """
         # extracting is hard without context, so we just save the whole text as a bio fact for now.
         semantic_memory.learn_person({
-            "name": "User", # utilizing Self concept
+            "name": name,
             "relation": "Self",
             "notes": f"{topic}: {user_text}"
-        })
+        }, circle_id=circle_id)
         return "Thanks for sharing that with me. I've remembered it."
 
 biographer_service = BiographerService()

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.concurrency import run_in_threadpool
 
@@ -11,22 +11,27 @@ from app.services.llm_service import llm_service
 from app.services.tts_service import tts_service
 from app.services.reminder_service import reminder_service
 from app.services.biographer_service import biographer_service
+from app.services.auth_service import Scope, get_scope
 
 router = APIRouter(tags=["Chat & Conversation"])
 
 @router.post("/chat/query")
-async def chat_query(text: str = Body(..., embed=True)):
+async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(get_scope)):
     """
     Process natural language queries via Agentic Router and synthesize speech response.
+    Uses only the caller's session and care circle.
     """
     text = text.strip()
+    uid, cid = scope.user_id, scope.circle_id
     
     # 1. Retrieve Context (Entity Focus)
-    context = conversation_service.get_context()
+    context = await run_in_threadpool(conversation_service.get_context, uid, cid)
     
     # 2. Classify Intent
     history = []
-    user_identity = conversation_service.get_user_identity()
+    user_identity = await run_in_threadpool(
+        conversation_service.get_user_identity, uid, cid, scope.display_name
+    )
     history.append({"role": "system", "content": f"User Identity: {user_identity.get('name', 'User')}"})
     
     if context:
@@ -48,7 +53,7 @@ async def chat_query(text: str = Body(..., embed=True)):
         print(f"🔍 Searching Qdrant (Faces/Patients/Objects + Text Knowledge) for: '{q}'", flush=True)
 
         # A. Query entities in Qdrant (faces, patients, objects)
-        entity_matches = await run_in_threadpool(memory_service.search_by_text, q)
+        entity_matches = await run_in_threadpool(memory_service.search_by_text, q, cid)
         if entity_matches:
             best = entity_matches[0]
             full_person = dict(best.payload)
@@ -57,7 +62,7 @@ async def chat_query(text: str = Body(..., embed=True)):
             matches = [full_person]
 
         # B. Query semantic text knowledge in Qdrant (text_knowledge collection)
-        results = await run_in_threadpool(semantic_memory.search_knowledge, q)
+        results = await run_in_threadpool(semantic_memory.search_knowledge, q, cid)
         if results:
             knowledge_matches = [{"text": r.get("text"), "name": r.get("name")} for r in results]
             if not matches:
@@ -77,7 +82,7 @@ async def chat_query(text: str = Body(..., embed=True)):
     elif intent.action == "GET_GALLERY":
         q = intent.query or text
         print(f"🖼️ Fetching Gallery for: {q}", flush=True)
-        entity_matches = await run_in_threadpool(memory_service.search_by_text, q)
+        entity_matches = await run_in_threadpool(memory_service.search_by_text, q, cid)
         if entity_matches:
             full_person = entity_matches[0].payload
             
@@ -85,13 +90,13 @@ async def chat_query(text: str = Body(..., embed=True)):
         q = intent.query or text
         due_time = intent.parameters.get("time") if intent.parameters else None
         print(f"⏰ Setting Reminder: {q} at {due_time}", flush=True)
-        res = await run_in_threadpool(reminder_service.add_reminder, q, due_time)
+        res = await run_in_threadpool(reminder_service.add_reminder, q, due_time, cid, uid)
         matches = [{"text": f"Reminder set: {q} ({due_time if due_time else 'No time currently'})", "type": "system_notification"}]
         
     elif intent.action == "GET_REMINDERS":
         q = intent.query or ""
         print(f"📅 Fetching Reminders: {q}", flush=True)
-        reminders = await run_in_threadpool(reminder_service.get_reminders, q)
+        reminders = await run_in_threadpool(reminder_service.get_reminders, q, 10, cid)
         if reminders:
             matches = [{"text": f"Reminder: {r['text']} (Status: {r['status']})"} for r in reminders]
         else:
@@ -100,12 +105,14 @@ async def chat_query(text: str = Body(..., embed=True)):
     elif intent.action == "REMINISCE":
         print("📖 Biographer Mode: Generating Question", flush=True)
         user_name = user_identity.get("name", "User")
-        question = biographer_service.generate_question(user_name)
+        question = await run_in_threadpool(biographer_service.generate_question, user_name)
         matches = [{"text": question, "type": "agent_question"}]
         
     elif intent.action == "SAVE_MEMORY":
         print(f"💾 Saving Memory: {text}", flush=True)
-        confirmation = biographer_service.process_answer(text, topic="User Memory")
+        confirmation = await run_in_threadpool(
+            biographer_service.process_answer, text, "User Memory", cid, user_identity.get("name", "User")
+        )
         
         lower_text = text.lower()
         if "my name is " in lower_text:
@@ -116,7 +123,7 @@ async def chat_query(text: str = Body(..., embed=True)):
                     name = sub.split()[0]
                     if name:
                         name = name.strip(".,!?")
-                        conversation_service.set_user_identity(name)
+                        await run_in_threadpool(conversation_service.set_user_identity, uid, cid, name)
                         print(f"👤 Identity Updated: {name}", flush=True)
             except Exception:
                 pass
@@ -149,7 +156,8 @@ async def chat_query(text: str = Body(..., embed=True)):
                         "name": extracted_name,
                         "relation": extracted_relation,
                         "notes": text
-                    }
+                    },
+                    cid
                 )
                 print(f"💾 Indexed '{extracted_name}' directly in Qdrant text_knowledge!", flush=True)
             except Exception as e:
@@ -191,7 +199,7 @@ async def chat_query(text: str = Body(..., embed=True)):
             image_base64 = full_person.get("image_base64")
         
         if intent.action == "GET_GALLERY" or (intent.action == "SEARCH_MEMORY" and name):
-            original_matches = await run_in_threadpool(memory_service.search_by_text, name)
+            original_matches = await run_in_threadpool(memory_service.search_by_text, name, cid)
             if original_matches:
                 seen_imgs = set()
                 for m in original_matches:
@@ -202,9 +210,9 @@ async def chat_query(text: str = Body(..., embed=True)):
                 gallery = gallery[:6]
 
     if full_person:
-        conversation_service.update_context(full_person)
+        await run_in_threadpool(conversation_service.update_context, uid, cid, full_person)
     elif matches and intent.action in ["SEARCH_KNOWLEDGE", "SEARCH_MEMORY"]:
-        conversation_service.update_context(matches[0])
+        await run_in_threadpool(conversation_service.update_context, uid, cid, matches[0])
 
     llm_context = full_person if full_person else (matches[0] if matches else None)
     if llm_context and isinstance(llm_context, dict):
@@ -226,6 +234,9 @@ async def chat_query(text: str = Body(..., embed=True)):
                 final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context)
         else:
             final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context)
+
+    # Keep a short per-user history (used for caregiver task suggestions)
+    await run_in_threadpool(conversation_service.append_exchange, uid, cid, text, final_text)
 
     # 6. TTS Synthesis
     voice_keywords = ["voice", "talk", "speak", "sound", "listen", "hear", "tell", "say"]

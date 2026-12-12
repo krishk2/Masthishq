@@ -116,6 +116,25 @@ npm run dev
 2.  **Memory Chat:** Speak to the Avatar to ask "Who is this?" or "Where are my keys?".
 3.  **Object Scan:** Use the camera to detect objects (Keys, Medicine).
 
+## 🔒 Accounts, Care Circles & Privacy
+Every account's data is private. Each person gets a **care circle** at sign-up; faces, objects,
+memories, reminders, push devices, tasks, quiz results and conversation sessions all belong to
+one circle, and the server filters every read and write by the signed-in user's circle.
+
+*   **Sharing with a caregiver:** the patient opens **Care Circle** and shares the 8-character
+    care code; the caregiver enters it under **Care Circle → Join another circle**. Leaving
+    returns them to their own circle. The circle's creator can issue a new code at any time.
+*   **Sign in with Google:** set `GOOGLE_CLIENT_ID` (see `.env.example`). The Google button appears
+    on the login page automatically. A Google account with the same verified email as an existing
+    account signs into that account.
+*   **Production:** set `SECRET_KEY` (otherwise users are signed out on every restart) and keep
+    `DEMO_ACCOUNTS=false`.
+*   **Upgrading an existing install:** data saved before care circles has no owner and is hidden.
+    Assign it to its owner (dry run first, then `--apply`):
+    `python scripts/migrate_to_circles.py --email owner@example.com --join caregiver@example.com`
+*   **Tests:** `pip install mongomock-motor pytest` then `pytest tests/test_multiuser.py`
+    (offline: in-memory MongoDB and a temporary embedded Qdrant).
+
 ## ⚠️ Troubleshooting
 *   **"Qdrant Connection Refused":** Ensure Docker is running or your Cloud URL is correct.
 *   **"Groq Error":** Check your API Key quota.

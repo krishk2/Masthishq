@@ -49,6 +49,14 @@ def warmup_services():
 async def lifespan(app: FastAPI):
     # 1. Database Initialization (MongoDB + Qdrant)
     await init_db()
+    if settings.DEMO_ACCOUNTS:
+        from app.db.mongodb import get_mongodb_client
+        from app.services.auth_service import ensure_demo_accounts
+        if get_mongodb_client():
+            try:
+                await ensure_demo_accounts()
+            except Exception as e:
+                print(f"⚠️ Could not prepare demo accounts: {e}", flush=True)
 
     # 2. Startup: Background warmup for AI models
     thread = threading.Thread(target=warmup_services, daemon=True)

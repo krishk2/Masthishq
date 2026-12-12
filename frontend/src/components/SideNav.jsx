@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Home, Users, Settings, Brain, Bell, LogOut, Lock, Sparkles, User, LogIn, Menu, X } from 'lucide-react';
+import { Home, Users, Settings, Brain, Bell, LogOut, Lock, Sparkles, User, LogIn, Menu, X, KeyRound } from 'lucide-react';
 import { subscribeToPush, checkPushStatus, sendTestPush } from '../utils/push';
 
 const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName, userRole }) => {
@@ -13,7 +13,7 @@ const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName
             setPushEnabled(active);
         };
         initPushStatus();
-    }, []);
+    }, [isAuthenticated]); // re-check after sign-in / sign-out, which (un)subscribe this device
 
     // Close mobile drawer on view change or resize
     const handleNavClick = (viewName) => {
@@ -98,6 +98,15 @@ const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName
                             >
                                 <Brain size={18} />
                                 <span>Memory Quiz</span>
+                            </div>
+
+                            <div
+                                className={`nav-item ${currentView === 'circle' ? 'active' : ''}`}
+                                onClick={() => handleNavClick('circle')}
+                                title="Who can see your memories"
+                            >
+                                <KeyRound size={18} />
+                                <span>Care Circle</span>
                             </div>
 
                             {userRole === 'caregiver' ? (
@@ -240,6 +249,14 @@ const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName
                                     >
                                         <Brain size={19} />
                                         <span>Daily Memory Quiz</span>
+                                    </button>
+
+                                    <button
+                                        className={`drawer-nav-item ${currentView === 'circle' ? 'active' : ''}`}
+                                        onClick={() => handleNavClick('circle')}
+                                    >
+                                        <KeyRound size={19} />
+                                        <span>Care Circle</span>
                                     </button>
 
                                     {userRole === 'caregiver' ? (

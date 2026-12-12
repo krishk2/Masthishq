@@ -1,64 +1,78 @@
+from datetime import datetime
+from typing import List, Optional
+
 from app.services.memory_service import memory_service
-import uuid
+
+# Messages kept per user for context and caregiver task suggestions.
+MAX_HISTORY = 40
+
+# Voice samples are large and stay with the enrolled person; the photo
+# thumbnail is kept so follow-up questions can still show it.
+_HEAVY_KEYS = {"audio_base64"}
+
 
 class ConversationService:
-    def __init__(self):
-        # Default fallback context
-        self.context = {} 
-        self.user_identity = {"name": "User", "relation": "Self"} 
-        
-        # Deterministic Session ID for "Kiosk Mode" (Single User)
-        # Using a fixed UUID string for "default"
-        self.default_session_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, "masthishq_default_session"))
-        
-        # Attempt minimal load on init (non-blocking if possible, but load_model might block)
-        # For simplicity, we rely on chat_endpoint trigger
-        self.loaded = False
+    """
+    One conversation session per signed-in user, stored in Qdrant and tagged
+    with the user's care circle. Nothing is held in process memory, so users
+    never see each other's context and restarts lose nothing.
+    """
 
-    def _ensure_loaded(self):
-        if not self.loaded:
-            try:
-                # Load persistent session
-                data = memory_service.get_session(self.default_session_uuid)
-                if data:
-                    self.context = data.get("context", {})
-                    self.user_identity = data.get("identity", {"name": "User", "relation": "Self"})
-                    print(f"DEBUG: Restored Session from Qdrant: {self.user_identity} | {self.context}")
-                self.loaded = True
-            except Exception as e:
-                print(f"Session Load Error: {e}")
+    def _load(self, user_id: str, circle_id: str) -> dict:
+        return memory_service.get_session(user_id, circle_id) or {}
 
-    def _sync(self):
-        """Save current state to Qdrant."""
+    def _save(self, user_id: str, circle_id: str, session: dict):
         try:
-            payload = {
-                "context": self.context,
-                "identity": self.user_identity
-            }
-            memory_service.save_session(self.default_session_uuid, payload)
+            memory_service.save_session(user_id, circle_id, {
+                "context": session.get("context") or {},
+                "identity": session.get("identity") or {},
+                "history": (session.get("history") or [])[-MAX_HISTORY:],
+            })
         except Exception as e:
-            print(f"Session Sync Error: {e}")
+            print(f"Session Sync Error: {e}", flush=True)
 
-    def set_user_identity(self, name: str):
-        self._ensure_loaded()
-        self.user_identity = {"name": name, "relation": "Self"}
-        self._sync()
+    def get_context(self, user_id: str, circle_id: str) -> dict:
+        return self._load(user_id, circle_id).get("context") or {}
 
-    def get_user_identity(self):
-        self._ensure_loaded()
-        return self.user_identity
+    def update_context(self, user_id: str, circle_id: str, person_data: dict):
+        session = self._load(user_id, circle_id)
+        session["context"] = {k: v for k, v in (person_data or {}).items() if k not in _HEAVY_KEYS}
+        self._save(user_id, circle_id, session)
 
-    def update_context(self, person_data: dict):
-        self._ensure_loaded()
-        self.context = person_data
-        self._sync()
+    def clear_context(self, user_id: str, circle_id: str):
+        session = self._load(user_id, circle_id)
+        session["context"] = {}
+        self._save(user_id, circle_id, session)
 
-    def get_context(self):
-        self._ensure_loaded()
-        return self.context
+    def get_user_identity(self, user_id: str, circle_id: str, default_name: str = "friend") -> dict:
+        identity = self._load(user_id, circle_id).get("identity") or {}
+        if not identity.get("name"):
+            identity = {"name": default_name, "relation": "Self"}
+        return identity
 
-    def clear_context(self):
-        self.context = {}
-        self._sync()
+    def set_user_identity(self, user_id: str, circle_id: str, name: str):
+        session = self._load(user_id, circle_id)
+        session["identity"] = {"name": name, "relation": "Self"}
+        self._save(user_id, circle_id, session)
+
+    def append_exchange(self, user_id: str, circle_id: str, user_text: str, reply_text: Optional[str]):
+        """Record one user message and the assistant's reply."""
+        session = self._load(user_id, circle_id)
+        history: List[dict] = session.get("history") or []
+        now = datetime.now().isoformat()
+        history.append({"role": "user", "content": user_text, "timestamp": now})
+        if reply_text:
+            history.append({"role": "assistant", "content": reply_text, "timestamp": now})
+        session["history"] = history
+        self._save(user_id, circle_id, session)
+
+    def get_circle_history(self, circle_id: str, limit: int = 20) -> List[dict]:
+        """Recent messages from every member of a care circle, oldest first."""
+        messages: List[dict] = []
+        for session in memory_service.get_circle_sessions(circle_id):
+            messages.extend(session.get("history") or [])
+        messages.sort(key=lambda m: m.get("timestamp", ""))
+        return messages[-limit:]
+
 
 conversation_service = ConversationService()

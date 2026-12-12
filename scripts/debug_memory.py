@@ -2,8 +2,10 @@ import sys
 import os
 sys.path.append(os.getcwd())
 from app.services.memory_service import memory_service
+from app.db.qdrant import circle_filter
+from scripts._circle import circle_from_cli
 
-def debug_search():
+def debug_search(circle_id: str):
     print("--- Debugging Qdrant Memory ---")
     
     # 1. List all names
@@ -11,6 +13,7 @@ def debug_search():
     try:
         res = memory_service.client.scroll(
             collection_name="faces",
+            scroll_filter=circle_filter(circle_id),
             limit=50,
             with_payload=True,
             with_vectors=False
@@ -28,7 +31,7 @@ def debug_search():
         names = ["emraan", "amir", "test"] 
         for test_name in names:
             print(f"\n--- Checking '{test_name}' ---")
-            matches = memory_service.search_by_text(test_name)
+            matches = memory_service.search_by_text(test_name, circle_id)
             if matches:
                 p = matches[0]
                 name = p.payload.get("name")
@@ -48,4 +51,4 @@ def debug_search():
         print(f"Error: {e}")
 
 if __name__ == "__main__":
-    debug_search()
+    debug_search(circle_from_cli("Inspect one care circle's face memories"))

@@ -14,8 +14,10 @@ import {
     Circle, 
     Trash2, 
     RefreshCw, 
-    AlertCircle 
+    AlertCircle,
+    Users
 } from 'lucide-react';
+import CareCirclePanel from '../components/CareCirclePanel';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer } from 'recharts';
 import AudioRecorder from '../components/AudioRecorder';
 import { memoryService } from '../services/memoryService';
@@ -479,7 +481,7 @@ const TaskTrackerView = () => {
     const handleGenerate = async () => {
         setGenerating(true);
         try {
-            await taskService.generateTasks('test_patient');
+            await taskService.generateTasks();
             fetchTasks();
         } catch (e) {
             alert("Failed to generate tasks: " + e.message);
@@ -571,12 +573,17 @@ const CaregiverDashboard = ({ onSwitchToPatient }) => {
                     <Activity size={20} />
                     Analytics
                 </div>
+                <div className={`tab ${activeTab === 'circle' ? 'active' : ''}`} onClick={() => setActiveTab('circle')}>
+                    <Users size={20} />
+                    Care Circle
+                </div>
             </div>
 
             <div className="dashboard-content">
                 {activeTab === 'enroll' && <EnrollmentView />}
                 {activeTab === 'tasks' && <TaskTrackerView />}
                 {activeTab === 'analytics' && <AnalyticsView />}
+                {activeTab === 'circle' && <CareCirclePanel />}
             </div>
 
             <style>{`

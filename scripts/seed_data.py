@@ -15,6 +15,7 @@ from app.models.schemas import FamilyMember, PersonalObject
 from app.services.face_service import face_service
 from app.services.object_service import detector as object_service
 from app.services.memory_service import memory_service
+from scripts._circle import circle_from_cli
 
 # CONFIG
 SOURCE_DIR = Path("Convolve/photo")
@@ -52,7 +53,7 @@ def encode_audio(path):
             return base64.b64encode(f.read()).decode("utf-8")
     except: return None
 
-def seed_data():
+def seed_data(circle_id: str):
     print("🌱 Starting Data Seed...")
     
     # 0. RESET COLLECTIONS
@@ -147,7 +148,8 @@ def seed_data():
                 memory_service.store_face_memory(
                     person_id=p.person_id,
                     embedding=emb,
-                    metadata=metadata
+                    metadata=metadata,
+                    circle_id=circle_id
                 )
                 print(f"     + Stored face vector")
             else:
@@ -169,7 +171,8 @@ def seed_data():
                     "usage": obj.usage_instructions,
                     "category": obj.category,
                     "image_base64": img_b64
-                }
+                },
+                circle_id=circle_id
              )
              print(f"     + Stored object vector for {obj.name}")
 
@@ -177,4 +180,4 @@ def seed_data():
     return persons, objects
 
 if __name__ == "__main__":
-    seed_data()
+    seed_data(circle_from_cli("Seed demo people and objects into one care circle"))

@@ -2,7 +2,7 @@ import uuid
 import re
 from typing import Optional, List, Dict, Any
 from app.core.config import settings
-from app.db.qdrant import get_qdrant_client
+from app.db.qdrant import get_qdrant_client, circle_filter, require_circle, CIRCLE_KEY
 
 def tokenize_for_bm25(text: str) -> List[str]:
     """Tokenize and normalize text for BM25 lexical matching."""
@@ -48,7 +48,8 @@ class SemanticMemoryService:
             except Exception as e:
                 print(f"Index creation note: {e}", flush=True)
 
-    def learn_person(self, person_data: dict):
+    def learn_person(self, person_data: dict, circle_id: str):
+        require_circle(circle_id)
         self.load_model()
         from qdrant_client.models import PointStruct
 
@@ -74,7 +75,8 @@ class SemanticMemoryService:
                     "text": txt,
                     "name": name,
                     "relation": relation,
-                    "type": "person_bio"
+                    "type": "person_bio",
+                    CIRCLE_KEY: circle_id
                 }
             ))
 
@@ -87,24 +89,24 @@ class SemanticMemoryService:
         else:
             print("ERROR: Qdrant client offline. Cannot save memory.", flush=True)
 
-    def search_dense(self, query: str, context_name: str = None, limit: int = 10, score_threshold: float = 0.35) -> List[Dict[str, Any]]:
-        """Dense semantic vector search using SentenceTransformer embeddings."""
+    def search_dense(self, query: str, circle_id: str, context_name: str = None, limit: int = 10, score_threshold: float = 0.35) -> List[Dict[str, Any]]:
+        """Dense semantic vector search using SentenceTransformer embeddings (one care circle only)."""
         self.load_model()
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        from qdrant_client.models import FieldCondition, MatchValue
 
         if not self.client:
             return []
 
         embedding = self.encoder.encode(query).tolist()
-        
-        query_filter = None
+
+        circle_only = circle_filter(circle_id)
+        query_filter = circle_only
         if context_name:
-            query_filter = Filter(
-                must=[
-                    FieldCondition(key="name", match=MatchValue(value=context_name))
-                ]
+            query_filter = circle_filter(
+                circle_id,
+                FieldCondition(key="name", match=MatchValue(value=context_name))
             )
-            
+
         res = self.client.query_points(
             collection_name=self.collection_name,
             query=embedding,
@@ -112,11 +114,12 @@ class SemanticMemoryService:
             limit=limit
         )
 
-        # Fallback to unrestricted search if filtered search produced zero results
-        if not res.points and query_filter:
+        # If the name filter found nothing, widen to the whole circle (never beyond it)
+        if not res.points and context_name:
             res = self.client.query_points(
                 collection_name=self.collection_name,
                 query=embedding,
+                query_filter=circle_only,
                 limit=limit
             )
 
@@ -131,8 +134,9 @@ class SemanticMemoryService:
                 })
         return dense_results
 
-    def search_bm25(self, query: str, context_name: str = None, limit: int = 10) -> List[Dict[str, Any]]:
-        """Sparse lexical keyword search using Okapi BM25."""
+    def search_bm25(self, query: str, circle_id: str, context_name: str = None, limit: int = 10) -> List[Dict[str, Any]]:
+        """Sparse lexical keyword search using Okapi BM25 (one care circle only)."""
+        require_circle(circle_id)
         self.load_model()
         if not self.client:
             return []
@@ -147,6 +151,7 @@ class SemanticMemoryService:
         try:
             res = self.client.scroll(
                 collection_name=self.collection_name,
+                scroll_filter=circle_filter(circle_id),
                 limit=500,
                 with_payload=True,
                 with_vectors=False
@@ -208,6 +213,7 @@ class SemanticMemoryService:
     def search_hybrid(
         self,
         query: str,
+        circle_id: str,
         context_name: str = None,
         limit: int = 3,
         score_threshold: float = 0.30,
@@ -228,8 +234,8 @@ class SemanticMemoryService:
 
         print(f"DEBUG: Running Hybrid (Dense + BM25) Search for '{query}'...", flush=True)
 
-        dense_candidates = self.search_dense(query, context_name=context_name, limit=limit * 3, score_threshold=score_threshold)
-        bm25_candidates = self.search_bm25(query, context_name=context_name, limit=limit * 3)
+        dense_candidates = self.search_dense(query, circle_id, context_name=context_name, limit=limit * 3, score_threshold=score_threshold)
+        bm25_candidates = self.search_bm25(query, circle_id, context_name=context_name, limit=limit * 3)
 
         doc_payloads = {}
         rrf_scores = {}
@@ -268,14 +274,42 @@ class SemanticMemoryService:
         print(f"DEBUG: Hybrid search returned {len(matches)} point(s) for '{query}'", flush=True)
         return matches
 
-    def search_knowledge(self, query: str, context_name: str = None, limit=3, score_threshold=0.30):
+    def search_knowledge(self, query: str, circle_id: str, context_name: str = None, limit=3, score_threshold=0.30):
         """Unified interface for knowledge search utilizing hybrid dense + BM25 retrieval."""
         return self.search_hybrid(
             query=query,
+            circle_id=circle_id,
             context_name=context_name,
             limit=limit,
             score_threshold=score_threshold
         )
+
+    def replace_profile_facts(self, facts: List[str], name: str, user_id: str, circle_id: str):
+        """Store a user's profile facts, replacing the ones saved at their last profile update."""
+        require_circle(circle_id)
+        self.load_model()
+        if not (self.client and self.encoder):
+            return
+        from qdrant_client.models import PointStruct, FieldCondition, MatchValue, FilterSelector
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=FilterSelector(filter=circle_filter(
+                circle_id,
+                FieldCondition(key="type", match=MatchValue(value="patient_profile")),
+                FieldCondition(key="user_id", match=MatchValue(value=user_id)),
+            )),
+        )
+        points = [
+            PointStruct(
+                id=str(uuid.uuid4()),
+                vector=self.encoder.encode(fact).tolist(),
+                payload={"text": fact, "name": name, "type": "patient_profile",
+                         "user_id": user_id, CIRCLE_KEY: circle_id},
+            )
+            for fact in facts
+        ]
+        if points:
+            self.client.upsert(collection_name=self.collection_name, points=points)
 
 semantic_memory = SemanticMemoryService()
 

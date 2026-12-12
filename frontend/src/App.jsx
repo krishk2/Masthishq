@@ -10,12 +10,15 @@ import PatientOnboarding from './components/PatientOnboarding';
 import { authService, memoryService, chatService } from './services';
 import { speakWithBrowserTTS } from './services/browserSpeech';
 import { initSmolVLM, describeSceneHybrid } from './services/smolvlmService';
+import { UNAUTHORIZED_EVENT } from './services/apiClient';
+import { resubscribeIfGranted, unsubscribeFromPush } from './utils/push';
 
 // Pages
 import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
 import CaregiverDashboard from './pages/CaregiverDashboard';
 import PatientQuiz from './components/PatientQuiz';
+import CareCirclePanel from './components/CareCirclePanel';
 import NavBar from './components/SideNav'; // Imported as NavBar
 
 
@@ -99,6 +102,7 @@ function App() {
       setIsAuthenticated(true);
       setUserRole(savedRole);
       setUserName(name);
+      resubscribeIfGranted();
 
       if (savedRole === 'caregiver') {
         setView('caregiver');
@@ -176,6 +180,7 @@ function App() {
     setUserRole(role);
     const preferred = authService.getPreferredName();
     setUserName(preferred);
+    resubscribeIfGranted();
 
     if (role === 'caregiver') {
       setView('caregiver');
@@ -209,18 +214,33 @@ function App() {
     setMode('person');
   };
 
-  const handleLogout = () => {
-    authService.logout();
+  // Forget everything the previous user saw, so the next person on this device starts clean.
+  const resetSession = (nextView, notice = '') => {
     setIsAuthenticated(false);
     setUserRole(null);
     setUserName('');
-    setAuthNotice('');
+    setAuthNotice(notice);
     setRedirectTarget(null);
-    setView('landing');
+    setView(nextView);
     setMode('person');
     setCurrentPerson(null);
+    setEnrollData(null);
+    setAvatarMessage(null);
     setMessages([{ role: 'bot', text: "Hello! Show me a face or object, or ask me a question." }]);
   };
+
+  const handleLogout = async () => {
+    await unsubscribeFromPush(); // needs the token, so before it is cleared
+    authService.logout();
+    resetSession('landing');
+  };
+
+  // The server rejected the saved token (e.g. it expired): back to sign-in.
+  useEffect(() => {
+    const onUnauthorized = () => resetSession('login', 'Your session has ended. Please sign in again.');
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
 
   const handleSuggestionClick = (text) => {
     if (text === "Enroll new person") {
@@ -496,6 +516,12 @@ function App() {
   }
   else if (view === 'caregiver') {
     content = <CaregiverDashboard onSwitchToPatient={() => handleViewChange('patient')} />;
+  } else if (view === 'circle') {
+    content = (
+      <div style={{ minHeight: '100%', background: '#0f172a', paddingTop: 24, paddingBottom: 60 }}>
+        <CareCirclePanel />
+      </div>
+    );
   } else if (view === 'quiz') {
     content = <PatientQuiz onFinish={() => handleViewChange('patient')} />;
   } else {

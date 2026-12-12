@@ -5,7 +5,7 @@ import random
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from app.core.config import settings
-from app.db.qdrant import get_qdrant_client, init_qdrant_collections
+from app.db.qdrant import get_qdrant_client, init_qdrant_collections, circle_filter, require_circle, CIRCLE_KEY
 
 class MemoryService:
     def __init__(self):
@@ -21,41 +21,67 @@ class MemoryService:
         if self.client:
             init_qdrant_collections(self.client)
 
-    def save_session(self, session_id: str, data: dict):
-        """Persist session data (context, identity) to Qdrant."""
+    @staticmethod
+    def session_id_for(user_id: str) -> str:
+        """Each signed-in user has exactly one conversation session."""
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"masthishq:session:{user_id}"))
+
+    def save_session(self, user_id: str, circle_id: str, data: dict):
+        """Persist a user's session (context, identity, history) to Qdrant."""
+        require_circle(circle_id)
         self.load_model()
         if not self.client:
             return
-        
+
         from qdrant_client.models import PointStruct
+        payload = {**data, "user_id": user_id, CIRCLE_KEY: circle_id}
         self.client.upsert(
             collection_name="sessions",
             points=[PointStruct(
-                id=session_id,
+                id=self.session_id_for(user_id),
                 vector=[0.0],
-                payload=data
+                payload=payload
             )]
         )
 
-    def get_session(self, session_id: str) -> dict:
-        """Retrieve session data."""
+    def get_session(self, user_id: str, circle_id: str) -> dict:
+        """Retrieve a user's session; empty if it belongs to another circle."""
+        require_circle(circle_id)
         self.load_model()
         if not self.client:
             return {}
-        
+
         try:
             res = self.client.retrieve(
                 collection_name="sessions",
-                ids=[session_id],
+                ids=[self.session_id_for(user_id)],
                 with_payload=True
             )
-            if res:
+            if res and (res[0].payload or {}).get(CIRCLE_KEY) == circle_id:
                 return res[0].payload
         except Exception as e:
             print(f"Session read error: {e}", flush=True)
         return {}
 
-    def store_face_memory(self, person_id: str, embedding: list, metadata: dict):
+    def get_circle_sessions(self, circle_id: str, limit: int = 50) -> List[dict]:
+        """All sessions in a care circle (used to build caregiver task suggestions)."""
+        self.load_model()
+        if not self.client:
+            return []
+        try:
+            res = self.client.scroll(
+                collection_name="sessions",
+                scroll_filter=circle_filter(circle_id),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False
+            )
+            return [p.payload for p in res[0] if p.payload]
+        except Exception as e:
+            print(f"Circle session read error: {e}", flush=True)
+            return []
+
+    def store_face_memory(self, person_id: str, embedding: list, metadata: dict, circle_id: str):
         self.load_model()
         if not self.client:
             raise Exception("Database (Qdrant) not connected. Cannot save memory.")
@@ -68,7 +94,7 @@ class MemoryService:
         try:
             self.client.upsert(
                 collection_name="faces",
-                points=[PointStruct(id=point_id, vector=embedding, payload={"person_id": person_id, **metadata})],
+                points=[PointStruct(id=point_id, vector=embedding, payload={"person_id": person_id, **metadata, CIRCLE_KEY: require_circle(circle_id)})],
                 wait=True
             )
             return point_id
@@ -76,7 +102,7 @@ class MemoryService:
             print(f"Qdrant Upsert Error: {e}", flush=True)
             raise e
 
-    def store_patient_memory(self, person_id: str, embedding: list, metadata: dict):
+    def store_patient_memory(self, person_id: str, embedding: list, metadata: dict, circle_id: str):
         """Store Caregiver-entered Patient info"""
         self.load_model()
         if not self.client:
@@ -90,7 +116,7 @@ class MemoryService:
         try:
             self.client.upsert(
                 collection_name="patients",
-                points=[PointStruct(id=point_id, vector=embedding, payload={"person_id": person_id, **metadata})],
+                points=[PointStruct(id=point_id, vector=embedding, payload={"person_id": person_id, **metadata, CIRCLE_KEY: require_circle(circle_id)})],
                 wait=True
             )
             return point_id
@@ -98,19 +124,20 @@ class MemoryService:
             print(f"Qdrant Upsert Error: {e}", flush=True)
             raise e
 
-    def search_face(self, embedding: list, limit=1):
+    def search_face(self, embedding: list, circle_id: str, limit=1):
         self.load_model()
         if not self.client:
             return []
+        scope = circle_filter(circle_id)
 
         # Search BOTH faces and patients collections for recognition and merge results
         try:
-            res1 = self.client.query_points(collection_name="faces", query=embedding, limit=limit).points
+            res1 = self.client.query_points(collection_name="faces", query=embedding, query_filter=scope, limit=limit).points
         except Exception:
             res1 = []
             
         try:
-            res2 = self.client.query_points(collection_name="patients", query=embedding, limit=limit).points
+            res2 = self.client.query_points(collection_name="patients", query=embedding, query_filter=scope, limit=limit).points
         except Exception:
             res2 = []
         
@@ -118,7 +145,7 @@ class MemoryService:
         all_res.sort(key=lambda x: x.score, reverse=True)
         return all_res[:limit]
 
-    def store_object_memory(self, object_id: str, embedding: list, metadata: dict):
+    def store_object_memory(self, object_id: str, embedding: list, metadata: dict, circle_id: str):
         self.load_model()
         if not self.client:
             raise Exception("Database (Qdrant) not connected. Cannot save object memory.")
@@ -131,7 +158,7 @@ class MemoryService:
         try:
             self.client.upsert(
                 collection_name="objects",
-                points=[PointStruct(id=point_id, vector=embedding, payload={"object_id": object_id, **metadata})],
+                points=[PointStruct(id=point_id, vector=embedding, payload={"object_id": object_id, **metadata, CIRCLE_KEY: require_circle(circle_id)})],
                 wait=True
             )
             return point_id
@@ -139,26 +166,28 @@ class MemoryService:
             print(f"Qdrant Upsert Error: {e}", flush=True)
             raise e
 
-    def search_object(self, embedding: list, limit=1):
+    def search_object(self, embedding: list, circle_id: str, limit=1):
         self.load_model()
         if not self.client:
             return []
         response = self.client.query_points(
             collection_name="objects",
             query=embedding,
+            query_filter=circle_filter(circle_id),
             limit=limit
         )
         return response.points
 
-    def search_by_text(self, text_query: str):
+    def search_by_text(self, text_query: str, circle_id: str):
         self.load_model()
         if not self.client:
             return []
+        scope = circle_filter(circle_id)
         try:
             points = []
             for col in ["faces", "objects", "patients"]:
                 try:
-                    res = self.client.scroll(collection_name=col, limit=500, with_payload=True, with_vectors=False)
+                    res = self.client.scroll(collection_name=col, scroll_filter=scope, limit=500, with_payload=True, with_vectors=False)
                     points.extend(res[0])
                 except Exception:
                     pass
@@ -246,17 +275,19 @@ class MemoryService:
             print(f"Fuzzy search error: {e}", flush=True)
             return []
 
-    def get_random_memories(self, limit=5):
-        """Fetch random memories for quiz generation."""
+    def get_random_memories(self, circle_id: str, limit=5):
+        """Fetch random memories (from one care circle) for quiz generation."""
         self.load_model()
         if not self.client:
             return []
+        scope = circle_filter(circle_id)
         all_points = []
         try:
             for col in ["faces", "objects", "patients"]:
                 try:
                     res = self.client.scroll(
                         collection_name=col, 
+                        scroll_filter=scope,
                         limit=100, 
                         with_payload=True, 
                         with_vectors=False
@@ -278,6 +309,27 @@ class MemoryService:
         except Exception as e:
             print(f"Random memory fetch error: {e}", flush=True)
             return []
+
+    def list_memories(self, circle_id: str, limit: int = 200) -> Dict[str, List[dict]]:
+        """Everything enrolled in one care circle, without the heavy media payloads."""
+        self.load_model()
+        if not self.client:
+            return {}
+        scope = circle_filter(circle_id)
+        summary: Dict[str, List[dict]] = {}
+        for col in ["faces", "patients", "objects", "text_knowledge"]:
+            try:
+                res = self.client.scroll(collection_name=col, scroll_filter=scope, limit=limit,
+                                         with_payload=True, with_vectors=False)
+                summary[col] = [
+                    {"id": str(p.id), **{k: v for k, v in (p.payload or {}).items()
+                                          if k not in ("image_base64", "audio_base64", CIRCLE_KEY)}}
+                    for p in res[0]
+                ]
+            except Exception as e:
+                print(f"list_memories note for '{col}': {e}", flush=True)
+                summary[col] = []
+        return summary
 
 memory_service = MemoryService()
 

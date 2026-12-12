@@ -92,6 +92,48 @@ export const subscribeToPush = async () => {
     }
 };
 
+// After sign-in: if this browser already allowed notifications, register the
+// device for the account that just signed in (it may have belonged to someone else).
+export const resubscribeIfGranted = async () => {
+    if (!isPushSupported() || Notification.permission !== 'granted') return false;
+    try {
+        await navigator.serviceWorker.register('/sw.js');
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+            const { public_key: publicKey } = await reminderService.getVapidKey();
+            if (!publicKey) return false;
+            sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(publicKey)
+            });
+        }
+        await reminderService.subscribe(sub.toJSON());
+        return true;
+    } catch (error) {
+        console.warn("Push re-subscribe note:", error);
+        return false;
+    }
+};
+
+// On sign-out: stop this device receiving the signed-out user's reminders.
+// Must run while the token is still saved.
+export const unsubscribeFromPush = async () => {
+    if (!isPushSupported()) return;
+    try {
+        const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+        const sub = reg && await reg.pushManager.getSubscription();
+        if (!sub) return;
+        try {
+            await reminderService.unsubscribe(sub.endpoint);
+        } finally {
+            await sub.unsubscribe();
+        }
+    } catch (error) {
+        console.warn("Push unsubscribe note:", error);
+    }
+};
+
 export const sendTestPush = async () => {
     try {
         const res = await reminderService.sendTestNotification();

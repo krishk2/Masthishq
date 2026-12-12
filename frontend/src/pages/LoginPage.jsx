@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User, HeartHandshake, ArrowRight, Lock, Mail, Loader2, Sparkles, AlertCircle, ArrowLeft } from 'lucide-react';
 import { authService } from '../services/authService';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 
 const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
     const [step, setStep] = useState('role_selection'); // 'role_selection', 'auth'
@@ -8,6 +9,27 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
     const [isLogin, setIsLogin] = useState(true);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
+    const [googleClientId, setGoogleClientId] = useState(null);
+
+    // Show "Sign in with Google" only when the server has a Google client id configured.
+    useEffect(() => {
+        authService.getAuthConfig()
+            .then((cfg) => setGoogleClientId(cfg?.google_client_id || null))
+            .catch(() => setGoogleClientId(null));
+    }, []);
+
+    const handleGoogleCredential = async (credential) => {
+        setLoading(true);
+        setError("");
+        try {
+            const res = await authService.loginWithGoogle(credential, role);
+            onSelectRole(res.role, !!res.is_new);
+        } catch (err) {
+            setError(err.response?.data?.detail || "Google sign-in failed. Please try again.");
+        } finally {
+            setLoading(false);
+        }
+    };
 
     // Form Data
     const [formData, setFormData] = useState({
@@ -155,6 +177,18 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
                                 : (isLogin ? 'Access your caregiver management portal' : 'Manage memories and care for your loved ones')}
                         </p>
 
+                        {googleClientId && (
+                            <div className="google-signin">
+                                <GoogleSignInButton
+                                    clientId={googleClientId}
+                                    text={isLogin ? 'signin_with' : 'signup_with'}
+                                    onCredential={handleGoogleCredential}
+                                    onError={setError}
+                                />
+                                <div className="auth-divider"><span>or use email</span></div>
+                            </div>
+                        )}
+
                         <form onSubmit={handleSubmit} className="auth-form">
                             {!isLogin && (
                                 <>
@@ -197,9 +231,11 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
                             <div className="input-group">
                                 <Lock size={18} className="input-icon" />
                                 <input
-                                    type="password" 
-                                    placeholder="Password" 
+                                    type="password"
+                                    placeholder={isLogin ? "Password" : "Password (at least 8 characters)"}
                                     required
+                                    minLength={isLogin ? undefined : 8}
+                                    autoComplete={isLogin ? "current-password" : "new-password"}
                                     value={formData.password}
                                     onChange={e => setFormData({ ...formData, password: e.target.value })}
                                 />
@@ -313,6 +349,15 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
                     filter: blur(80px);
                     z-index: 0;
                     pointer-events: none;
+                }
+                .google-signin { width: 100%; margin-bottom: 4px; }
+                .auth-divider {
+                    display: flex; align-items: center; gap: 12px;
+                    margin: 18px 0 14px; color: #64748b; font-size: 0.8rem;
+                    text-transform: uppercase; letter-spacing: 0.08em;
+                }
+                .auth-divider::before, .auth-divider::after {
+                    content: ''; flex: 1; height: 1px; background: #334155;
                 }
                 .auth-notice-banner {
                     position: relative;

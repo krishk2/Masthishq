@@ -1,32 +1,30 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
-from app.services.auth_service import get_current_user
-from app.models.user import User
+from app.services.auth_service import Scope, get_scope
 from app.services.quiz_service import quiz_service
 
 router = APIRouter(tags=["Memory Quiz"])
 
 @router.get("/quiz/daily")
-async def get_daily_quiz(current_user: User = Depends(get_current_user)):
-    """Generate a daily memory quiz for the patient."""
-    questions = await quiz_service.generate_daily_quiz(current_user.email)
+async def get_daily_quiz(scope: Scope = Depends(get_scope)):
+    """Generate a daily memory quiz from the memories in the caller's care circle."""
+    questions = await quiz_service.generate_daily_quiz(scope.circle_id)
     if not questions:
         raise HTTPException(status_code=404, detail="Not enough memories to generate a quiz yet.")
     return questions
 
 @router.post("/quiz/submit")
-async def submit_quiz(data: dict, current_user: User = Depends(get_current_user)):
+async def submit_quiz(data: dict, scope: Scope = Depends(get_scope)):
     """Submit a patient's answer to a memory question."""
-    caregiver_id = current_user.email
-    if "patient_id" not in data:
-        data["patient_id"] = current_user.email
-        
-    result = await quiz_service.submit_quiz(data, caregiver_id)
+    user = scope.user
+    data = dict(data)
+    # A patient's answers are always recorded as their own.
+    if user.role == "patient" or "patient_id" not in data:
+        data["patient_id"] = user.email
+    result = await quiz_service.submit_quiz(data, user.email, scope.circle_id)
     return result
 
 @router.get("/quiz/stats")
-async def get_quiz_stats(patient_id: Optional[str] = None, current_user: User = Depends(get_current_user)):
-    """Get memory retention and quiz progress stats."""
-    target_id = patient_id if patient_id else current_user.email
-    stats = await quiz_service.get_stats(target_id)
-    return stats
+async def get_quiz_stats(patient_id: Optional[str] = None, scope: Scope = Depends(get_scope)):
+    """Memory quiz progress for the caller's care circle (optionally one patient in it)."""
+    return await quiz_service.get_stats(scope.circle_id, patient_id)

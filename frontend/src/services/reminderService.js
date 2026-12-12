@@ -15,6 +15,11 @@ export const reminderService = {
     return response.data;
   },
 
+  async unsubscribe(endpoint) {
+    const response = await apiClient.post('/reminders/unsubscribe', { endpoint });
+    return response.data;
+  },
+
   async sendTestNotification() {
     const response = await apiClient.post('/reminders/test');
     return response.data;

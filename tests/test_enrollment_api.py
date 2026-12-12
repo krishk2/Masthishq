@@ -3,6 +3,8 @@ import requests
 import os
 
 API_BASE = "http://localhost:8000/api/v1"
+# Endpoints need a signed-in user: export MASTHISHQ_TOKEN=<access token from /auth/login>
+HEADERS = {"Authorization": f"Bearer {os.getenv('MASTHISHQ_TOKEN', '')}"}
 
 def test_person_enrollment():
     url = f"{API_BASE}/remember/person"
@@ -17,7 +19,7 @@ def test_person_enrollment():
     # Open, Send, Close
     with open(filename, "rb") as f_img:
         files = {"file": (filename, f_img, "image/jpeg")}
-        response = requests.post(url, data=data, files=files)
+        response = requests.post(url, data=data, files=files, headers=HEADERS)
     
     print(f"Person Enroll Response: {response.status_code} - {response.text}")
     
@@ -38,7 +40,7 @@ def test_object_enrollment():
     
     with open(filename, "rb") as f_img:
         files = {"file": (filename, f_img, "image/jpeg")}
-        response = requests.post(url, data=data, files=files)
+        response = requests.post(url, data=data, files=files, headers=HEADERS)
         
     print(f"Object Enroll Response: {response.status_code} - {response.text}")
     
