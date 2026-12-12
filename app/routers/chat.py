@@ -9,7 +9,8 @@ from app.services.semantic_memory import semantic_memory
 from app.services.memory_service import memory_service
 from app.services.llm_service import llm_service
 from app.services.tts_service import tts_service
-from app.services.reminder_service import reminder_service
+from app.services.reminder_service import reminder_service, family_timezone
+from app.services.reminder_time import describe, parse_iso_utc
 from app.services.biographer_service import biographer_service
 from app.services.auth_service import Scope, get_scope
 
@@ -88,10 +89,20 @@ async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(g
             
     elif intent.action == "SET_REMINDER":
         q = intent.query or text
-        due_time = intent.parameters.get("time") if intent.parameters else None
+        params = intent.parameters or {}
+        due_time = str(params.get("time")).strip() if params.get("time") else None
+        if due_time and params.get("date") and str(params["date"]).strip().lower() not in due_time.lower():
+            due_time = f"{params['date']} {due_time}"
         print(f"⏰ Setting Reminder: {q} at {due_time}", flush=True)
-        res = await run_in_threadpool(reminder_service.add_reminder, q, due_time, cid, uid)
-        matches = [{"text": f"Reminder set: {q} ({due_time if due_time else 'No time currently'})", "type": "system_notification"}]
+        # Same parser as the caregiver API, in the family's timezone. Voice is
+        # lenient: a missing or unparseable time keeps the old behaviour (the
+        # reminder fires on the next scheduler check) instead of failing.
+        tz_name = await family_timezone(cid)
+        res = await run_in_threadpool(
+            lambda: reminder_service.add_reminder(q, due_time, cid, uid, timezone=tz_name, strict=False)
+        )
+        when = describe(parse_iso_utc(res.get("due_at")), res.get("timezone"), res.get("repeat"))
+        matches = [{"text": f"Reminder set: {q} ({when})", "type": "system_notification"}]
         
     elif intent.action == "GET_REMINDERS":
         q = intent.query or ""

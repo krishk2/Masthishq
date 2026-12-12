@@ -3,21 +3,30 @@ import time
 import json
 import base64
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from app.core.config import settings
 from app.db.qdrant import get_qdrant_client, init_qdrant_collections, circle_filter, require_circle, CIRCLE_KEY
+from app.services.reminder_time import (
+    DEFAULT_TIMEZONE, REPEAT_DAILY, REPEAT_NONE, REPEAT_VALUES, UTC, ReminderTimeError, Schedule,
+    get_zone, next_daily, normalize_repeat, normalize_timezone, parse_due_time, parse_iso_utc,
+    to_iso_utc, utc_now,
+)
 
 SUBSCRIPTION_FILE = Path("data/push_subscriptions.json")
 VAPID_CACHE_FILE = Path("data/.vapid_keys.json")
+REMINDER_STATUSES = ("pending", "notified", "cancelled")
 
 class ReminderService:
     def __init__(self):
         self.encoder = None
         self.client = None
         self.collection_name = "reminders"
+        self._check_lock = threading.Lock()
+        self._scheduler = None
         self._ensure_storage_dir()
         self.ensure_vapid_keys()
 
@@ -310,64 +319,264 @@ class ReminderService:
         )
 
     # --- Reminder Management ---
+    #
+    # Payload of a reminder point (Qdrant "reminders" collection):
+    #   id, text, due_time (original text), due_at (ISO-8601 UTC or None),
+    #   due_ts (epoch seconds or None), timezone (IANA), repeat ("none"|"daily"),
+    #   local_time ("HH:MM" in timezone), image_url, status, created_by,
+    #   created_at (epoch seconds), circle_id.
+    # Reminders stored before due_at existed have no "due_at" key at all; the
+    # scheduler schedules them from due_time on first sight (see _resolve_due).
 
-    def add_reminder(self, text: str, due_time: str = None, circle_id: str = None, user_id: str = None) -> dict:
-        """Store a new text reminder for a care circle."""
+    @staticmethod
+    def _schedule_fields(schedule: Optional[Schedule], tz_name: str, repeat: str) -> dict:
+        if schedule is None:
+            return {"due_at": None, "due_ts": None, "timezone": tz_name, "repeat": repeat, "local_time": None}
+        return {
+            "due_at": to_iso_utc(schedule.due_at),
+            "due_ts": schedule.due_at.timestamp(),
+            "timezone": schedule.timezone,
+            "repeat": schedule.repeat,
+            "local_time": schedule.local_time,
+        }
+
+    @staticmethod
+    def to_api(payload: dict, point_id=None) -> dict:
+        """A stored reminder as the public Reminder object."""
+        p = payload or {}
+        created = parse_iso_utc(p.get("created_at"))
+        status = p.get("status") or "pending"
+        if status not in REMINDER_STATUSES:
+            status = "pending"
+        repeat = p.get("repeat") if p.get("repeat") in REPEAT_VALUES else REPEAT_NONE
+        return {
+            "id": str(point_id or p.get("id")),
+            "text": p.get("text") or "",
+            "due_time": p.get("due_time"),
+            "due_at": to_iso_utc(parse_iso_utc(p.get("due_at"))),
+            "timezone": p.get("timezone") or DEFAULT_TIMEZONE,
+            "repeat": repeat,
+            "image_url": p.get("image_url"),
+            "status": status,
+            "created_by": p.get("created_by"),
+            "created_at": to_iso_utc(created) if created else None,
+        }
+
+    def add_reminder(self, text: str, due_time: str = None, circle_id: str = None, user_id: str = None,
+                     timezone: str = None, repeat: str = None, image_url: str = None,
+                     strict: bool = False, now: datetime = None) -> dict:
+        """
+        Store a reminder for a care circle and return it as a Reminder object.
+
+        strict=True (caregiver API): an unparseable or past time raises ReminderTimeError.
+        strict=False (voice): a missing or unparseable time is kept as text with
+        due_at=None, and the reminder fires on the next scheduler check (the
+        behaviour voice reminders always had).
+        """
         require_circle(circle_id)
+        text = (text or "").strip()
+        if not text:
+            raise ReminderTimeError("Please say what the reminder is for.")
+        due_time = (due_time or "").strip() or None
+        if strict:
+            tz_name = normalize_timezone(timezone)
+            schedule = parse_due_time(due_time, tz_name, now=now, repeat=repeat, strict=True)
+            repeat = schedule.repeat
+        else:
+            try:
+                tz_name = normalize_timezone(timezone)
+            except ReminderTimeError:
+                tz_name = DEFAULT_TIMEZONE
+            try:
+                repeat = normalize_repeat(repeat)
+            except ReminderTimeError:
+                repeat = REPEAT_NONE
+            try:
+                schedule = parse_due_time(due_time, tz_name, now=now, repeat=repeat, strict=False) if due_time else None
+            except ReminderTimeError:
+                schedule = None
+            if schedule:
+                repeat = schedule.repeat
+            elif repeat == REPEAT_DAILY:
+                repeat = REPEAT_NONE  # a daily reminder needs a time of day
+
         self.load_model()
         reminder_id = str(uuid.uuid4())
-        embedding = self._encode_text(text)
-
         payload = {
             "id": reminder_id,
             "text": text,
             "due_time": due_time,
-            "created_at": time.time(),
+            **self._schedule_fields(schedule, tz_name, repeat),
+            "image_url": image_url,
+            "created_at": (now or utc_now()).timestamp(),
             "status": "pending",
             "created_by": user_id,
-            CIRCLE_KEY: circle_id
+            CIRCLE_KEY: circle_id,
         }
 
         if self.client:
             from qdrant_client.models import PointStruct
             self.client.upsert(
                 collection_name=self.collection_name,
-                points=[PointStruct(id=reminder_id, vector=embedding, payload=payload)]
+                points=[PointStruct(id=reminder_id, vector=self._encode_text(text), payload=payload)]
             )
-            print(f"✅ Stored reminder '{text}' (ID: {reminder_id})", flush=True)
+            print(f"✅ Stored reminder {reminder_id} due {payload['due_at'] or 'on next check'}", flush=True)
         else:
-            print(f"⚠️ Qdrant unavailable, reminder '{text}' created locally.", flush=True)
+            print("⚠️ Qdrant unavailable, reminder not stored.", flush=True)
 
-        return {"id": reminder_id, "text": text, "status": "stored", "due_time": due_time}
+        return self.to_api(payload, reminder_id)
 
     def add_reminder_with_image(self, text: str, image_url: str = None, due_time: str = None,
-                                circle_id: str = None, user_id: str = None) -> dict:
-        """Store a reminder with an optional image for a care circle."""
+                                circle_id: str = None, user_id: str = None, timezone: str = None,
+                                repeat: str = None, now: datetime = None) -> dict:
+        """Caregiver reminder with an optional image. The time must parse (ReminderTimeError otherwise)."""
+        return self.add_reminder(text, due_time, circle_id, user_id, timezone=timezone, repeat=repeat,
+                                 image_url=image_url, strict=True, now=now)
+
+    @staticmethod
+    def _valid_id(reminder_id) -> Optional[str]:
+        try:
+            return str(uuid.UUID(str(reminder_id)))
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    def _scroll_all(self, scroll_filter, with_vectors: bool = False, page: int = 256):
+        """Every point matching a filter, across pages."""
+        points, offset = [], None
+        while True:
+            batch, offset = self.client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=scroll_filter,
+                limit=page,
+                offset=offset,
+                with_payload=True,
+                with_vectors=with_vectors,
+            )
+            points.extend(batch)
+            if offset is None or not batch:
+                return points
+
+    def get_reminder(self, circle_id: str, reminder_id: str) -> Optional[dict]:
+        """One reminder's stored payload, only if it belongs to the care circle."""
+        require_circle(circle_id)
+        rid = self._valid_id(reminder_id)
+        if not rid:
+            return None
+        self.load_model()
+        if not self.client:
+            return None
+        from qdrant_client.models import HasIdCondition
+        res, _ = self.client.scroll(
+            collection_name=self.collection_name,
+            scroll_filter=circle_filter(circle_id, HasIdCondition(has_id=[rid])),
+            limit=1,
+            with_payload=True,
+        )
+        if not res:
+            return None
+        return {**(res[0].payload or {}), "id": str(res[0].id)}
+
+    def _set_payload(self, circle_id: str, reminder_id: str, fields: dict):
+        """Update payload fields of one reminder; the write itself is scoped to the circle."""
+        from qdrant_client.models import HasIdCondition
+        self.client.set_payload(
+            collection_name=self.collection_name,
+            payload=fields,
+            points=circle_filter(circle_id, HasIdCondition(has_id=[reminder_id])),
+        )
+
+    def list_reminders(self, circle_id: str, status: Optional[str] = None) -> List[dict]:
+        """
+        A care circle's reminders as Reminder objects, sorted by due_at (no time last).
+        status: "pending" | "notified" | "cancelled" | "all"; None means all but cancelled.
+        """
         require_circle(circle_id)
         self.load_model()
-        reminder_id = str(uuid.uuid4())
-        embedding = self._encode_text(text)
+        if not self.client:
+            return []
+        from qdrant_client.models import FieldCondition, MatchValue
+        conditions = []
+        if status and status != "all":
+            conditions.append(FieldCondition(key="status", match=MatchValue(value=status)))
+        items = [self.to_api(p.payload or {}, p.id) for p in self._scroll_all(circle_filter(circle_id, *conditions))]
+        if not status:
+            items = [r for r in items if r["status"] != "cancelled"]
+        items.sort(key=lambda r: (r["due_at"] is None, r["due_at"] or "", r["created_at"] or ""))
+        return items
 
-        payload = {
-            "id": reminder_id,
-            "text": text,
-            "image_url": image_url,
-            "due_time": due_time,
-            "created_at": time.time(),
-            "status": "pending",
-            "created_by": user_id,
-            CIRCLE_KEY: circle_id
-        }
+    _UNSET = object()
 
-        if self.client:
-            from qdrant_client.models import PointStruct
-            self.client.upsert(
-                collection_name=self.collection_name,
-                points=[PointStruct(id=reminder_id, vector=embedding, payload=payload)]
-            )
-            print(f"✅ Stored reminder with image '{text}' (ID: {reminder_id})", flush=True)
+    def update_reminder(self, circle_id: str, reminder_id: str, text: str = None, due_time: str = None,
+                        repeat: str = None, timezone: str = None, image_url=_UNSET,
+                        now: datetime = None) -> Optional[dict]:
+        """
+        Edit a reminder of this care circle. Returns the updated Reminder, or None
+        if it does not exist in the circle. Raises ReminderTimeError for a bad time.
 
-        return {"id": reminder_id, "text": text, "image_url": image_url, "status": "stored", "due_time": due_time}
+        Any change to due_time / repeat / timezone reschedules the reminder; a
+        notified reminder whose time changes goes back to pending.
+        """
+        current = self.get_reminder(circle_id, reminder_id)
+        if current is None:
+            return None
+        rid = current["id"]
+        now = now or utc_now()
+        fields: dict = {}
+
+        if text is not None:
+            text = text.strip()
+            if not text:
+                raise ReminderTimeError("The reminder text cannot be empty.")
+            fields["text"] = text
+
+        if image_url is not self._UNSET:
+            fields["image_url"] = image_url
+
+        if due_time is not None or repeat is not None or timezone is not None:
+            tz_name = normalize_timezone(timezone or current.get("timezone"))
+            new_repeat = normalize_repeat(repeat if repeat is not None else current.get("repeat"))
+            if due_time is not None:
+                fields["due_time"] = due_time.strip()
+                schedule = parse_due_time(due_time, tz_name, now=now, repeat=new_repeat, strict=True)
+            else:
+                schedule = self._reanchor(current, tz_name, new_repeat, now)
+            fields.update(self._schedule_fields(schedule, tz_name, schedule.repeat))
+            if current.get("status") == "notified":
+                fields["status"] = "pending"
+
+        if fields:
+            fields["updated_at"] = now.timestamp()
+            self._set_payload(circle_id, rid, fields)
+            if "text" in fields:
+                from qdrant_client.models import PointVectors
+                self.client.update_vectors(
+                    collection_name=self.collection_name,
+                    points=[PointVectors(id=rid, vector=self._encode_text(fields["text"]))],
+                )
+        return self.to_api({**current, **fields}, rid)
+
+    @staticmethod
+    def _reanchor(current: dict, tz_name: str, repeat: str, now: datetime) -> Schedule:
+        """
+        New timezone and/or repeat without a new due_time: keep the same
+        wall-clock date and time, read in the (new) timezone.
+        """
+        due = parse_iso_utc(current.get("due_at"))
+        if due is None:
+            # Voice/legacy reminder without a scheduled time: the stored text is all we have.
+            return parse_due_time(current.get("due_time"), tz_name, now=now, repeat=repeat, strict=True)
+        old_local = due.astimezone(get_zone(current.get("timezone")))
+        naive = old_local.replace(tzinfo=None).isoformat(timespec="minutes")
+        return parse_due_time(naive, tz_name, now=now, repeat=repeat, strict=True)
+
+    def cancel_reminder(self, circle_id: str, reminder_id: str) -> bool:
+        """Soft-cancel a reminder of this care circle. False if it is not in the circle."""
+        current = self.get_reminder(circle_id, reminder_id)
+        if current is None:
+            return False
+        if current.get("status") != "cancelled":
+            self._set_payload(circle_id, current["id"], {"status": "cancelled", "cancelled_at": utc_now().timestamp()})
+        return True
 
     def get_reminders(self, query: str = None, top_k: int = 10, circle_id: str = None) -> List[dict]:
         """Fetch one care circle's pending reminders, each including its ID."""
@@ -418,77 +627,141 @@ class ReminderService:
 
     # --- Background Scheduler ---
 
+    CHECK_INTERVAL_SECONDS = 20  # a reminder fires at most ~20 s after its time
+
     def start_scheduler(self):
-        """Start the background reminder checker."""
+        """Start the background reminder checker (once per process)."""
+        if getattr(self, "_scheduler", None) is not None:
+            return
         self.load_model()
         from apscheduler.schedulers.background import BackgroundScheduler
-        scheduler = BackgroundScheduler()
-        # Run every 30 seconds for responsive notification checking
-        scheduler.add_job(self.check_due_reminders, 'interval', seconds=30)
+        scheduler = BackgroundScheduler(timezone="UTC")
+        scheduler.add_job(self.check_due_reminders, 'interval', seconds=self.CHECK_INTERVAL_SECONDS,
+                          max_instances=1, coalesce=True)
         scheduler.start()
-        print("⏰ Reminder Scheduler Started (every 30s).", flush=True)
+        self._scheduler = scheduler
+        print(f"⏰ Reminder Scheduler Started (every {self.CHECK_INTERVAL_SECONDS}s).", flush=True)
 
-    def _pending_reminders_all_circles(self, limit: int = 200) -> List[dict]:
+    def _pending_reminders_all_circles(self) -> List[dict]:
         """Scheduler only: pending reminders across every circle (each keeps its circle_id)."""
         self.load_model()
         if not self.client:
             return []
         from qdrant_client.models import Filter, FieldCondition, MatchValue
         try:
-            res = self.client.scroll(
-                collection_name=self.collection_name,
-                scroll_filter=Filter(must=[FieldCondition(key="status", match=MatchValue(value="pending"))]),
-                limit=limit,
-                with_payload=True
-            )
+            points = self._scroll_all(Filter(must=[FieldCondition(key="status", match=MatchValue(value="pending"))]))
         except Exception as e:
             print(f"DEBUG: pending reminder scan note: {e}", flush=True)
             return []
-        return [{**(p.payload or {}), "id": p.id} for p in res[0]]
+        return [{**(p.payload or {}), "id": str(p.id)} for p in points]
 
-    def check_due_reminders(self, circle_id: str = None):
+    def _pending_reminders_in_circle(self, circle_id: str) -> List[dict]:
+        from qdrant_client.models import FieldCondition, MatchValue
+        self.load_model()
+        if not self.client:
+            return []
+        points = self._scroll_all(circle_filter(circle_id, FieldCondition(key="status", match=MatchValue(value="pending"))))
+        return [{**(p.payload or {}), "id": str(p.id)} for p in points]
+
+    def _resolve_due(self, r: dict, now: datetime) -> Optional[datetime]:
         """
-        Check pending reminders and push each one to its own care circle's devices.
-        With circle_id, only that circle's reminders are checked (manual trigger).
+        When a pending reminder is due. None means "now" (voice reminder without a
+        time). Reminders stored before due_at existed are scheduled from their
+        due_time text on first sight (default timezone), or fire now if it does
+        not parse, as they always did.
         """
+        if "due_at" in r:
+            return parse_iso_utc(r.get("due_at"))
         try:
-            if circle_id:
-                reminders = self.get_reminders(top_k=50, circle_id=circle_id)
-            else:
-                reminders = self._pending_reminders_all_circles()
+            schedule = parse_due_time(r.get("due_time"), r.get("timezone") or DEFAULT_TIMEZONE,
+                                      now=now, repeat=r.get("repeat"), strict=False)
+        except ReminderTimeError:
+            schedule = None
+        fields = self._schedule_fields(schedule, (schedule.timezone if schedule else DEFAULT_TIMEZONE),
+                                       schedule.repeat if schedule else REPEAT_NONE)
+        try:
+            self._set_payload(r[CIRCLE_KEY], r["id"], fields)
+        except Exception as e:
+            print(f"Warning: could not schedule legacy reminder {r['id']}: {e}", flush=True)
+        r.update(fields)
+        return schedule.due_at if schedule else None
 
-            for r in reminders:
-                rid = r.get("id")
-                owner = r.get(CIRCLE_KEY)
-                if not rid or not owner:
-                    # Legacy reminder with no care circle: never broadcast it.
-                    continue
+    def check_due_reminders(self, circle_id: str = None, now: datetime = None) -> List[str]:
+        """
+        Push every pending reminder whose time has come (due_at <= now) to its own
+        care circle's devices. Daily reminders move on to the same local time the
+        next day and stay pending; one-off reminders become "notified".
+        With circle_id, only that circle's reminders are checked (manual trigger).
+        Returns the ids of the reminders that fired.
+        """
+        fired: List[str] = []
+        with self._check_lock:
+            now = (now or utc_now()).astimezone(UTC)
+            try:
+                if circle_id:
+                    reminders = self._pending_reminders_in_circle(circle_id)
+                else:
+                    reminders = self._pending_reminders_all_circles()
 
-                text = r.get("text", "Medicine Reminder")
-                image_url = r.get("image_url")
+                for r in reminders:
+                    rid = r.get("id")
+                    owner = r.get(CIRCLE_KEY)
+                    if not rid or not owner:
+                        # Legacy reminder with no care circle: never broadcast it.
+                        continue
+                    if r.get("status", "pending") != "pending":
+                        continue
+                    due = self._resolve_due(r, now)
+                    if due is not None and due > now:
+                        continue
 
-                print(f"🔔 Sending Push Notification for Reminder: {text}", flush=True)
-                self.send_push_notification(
-                    title="Medicine Reminder",
-                    body=text,
-                    circle_id=owner,
-                    image_url=image_url
-                )
-
-                # Mark as notified in Qdrant
-                if self.client:
+                    text = r.get("text", "Medicine Reminder")
+                    print(f"🔔 Sending Push Notification for Reminder {rid}", flush=True)
                     try:
-                        self.client.set_payload(
-                            collection_name=self.collection_name,
-                            payload={"status": "notified"},
-                            points=[rid]
+                        self.send_push_notification(
+                            title="Medicine Reminder",
+                            body=text,
+                            circle_id=owner,
+                            image_url=r.get("image_url")
                         )
+                    except Exception as e:
+                        print(f"Push error for reminder {rid}: {e}", flush=True)
+                    fired.append(rid)
+
+                    if r.get("repeat") == REPEAT_DAILY and due is not None:
+                        nxt = next_daily(due, r.get("timezone"), r.get("local_time"), now)
+                        update = {"due_at": to_iso_utc(nxt), "due_ts": nxt.timestamp(),
+                                  "last_notified_at": now.timestamp()}
+                    else:
+                        update = {"status": "notified", "last_notified_at": now.timestamp()}
+                    try:
+                        self._set_payload(owner, rid, update)
                     except Exception as e:
                         print(f"Warning: Failed to update reminder status: {e}", flush=True)
 
-        except Exception as e:
-            print(f"Scheduler Error: {e}", flush=True)
+            except Exception as e:
+                print(f"Scheduler Error: {e}", flush=True)
+        return fired
+
+
+async def family_timezone(circle_id: str, requested: Optional[str] = None) -> str:
+    """
+    The timezone to read a reminder's time in: the one sent with the request,
+    else the care circle's default (CareCircle.timezone) if set, else Asia/Kolkata.
+    Raises ReminderTimeError only for an invalid requested timezone.
+    """
+    if requested and requested.strip():
+        return normalize_timezone(requested)
+    try:
+        from app.models.care_circle import CareCircle
+        circle = await CareCircle.find_one({"circle_id": require_circle(circle_id)})
+        if circle is not None and getattr(circle, "timezone", None):
+            return normalize_timezone(circle.timezone)
+    except Exception:
+        pass
+    return DEFAULT_TIMEZONE
+
 
 reminder_service = ReminderService()
 
-__all__ = ["ReminderService", "reminder_service"]
+__all__ = ["ReminderService", "reminder_service", "family_timezone", "ReminderTimeError", "REMINDER_STATUSES"]
