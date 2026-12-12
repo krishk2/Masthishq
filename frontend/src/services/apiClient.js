@@ -1,0 +1,37 @@
+import axios from 'axios';
+
+const getApiBase = () => {
+  if (import.meta.env.VITE_API_BASE) {
+    return import.meta.env.VITE_API_BASE;
+  }
+  if (typeof window !== 'undefined') {
+    // Vite dev server ports (5173, 5174): use relative path so Vite proxy forwards to backend
+    if (window.location.port === '5173' || window.location.port === '5174') {
+      return '/api/v1';
+    }
+    // Served directly by backend or production domain
+    if (window.location.port === '7860' || window.location.port === '8000' || !window.location.port) {
+      return '/api/v1';
+    }
+    return `http://${window.location.hostname}:7860/api/v1`;
+  }
+  return 'http://localhost:7860/api/v1';
+};
+
+export const apiClient = axios.create({
+  baseURL: getApiBase(),
+});
+
+// Request interceptor: automatically attach Authorization header if token exists
+apiClient.interceptors.request.use(
+  (config) => {
+    const token = localStorage.getItem('token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
+
+export default apiClient;

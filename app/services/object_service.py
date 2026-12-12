@@ -1,56 +1,44 @@
+"""
+Object Detection & Feature Embedding Service
+Real-time object detection runs client-side in the browser (TensorFlow.js / COCO-SSD).
+This module provides lightweight embedding vectors for Qdrant storage without loading
+heavy backend MobileNet/TensorFlow models into RAM.
+"""
 
-from ultralytics import YOLO
 import numpy as np
 from PIL import Image
-import os
-import tensorflow as tf
-from tensorflow.keras.applications.mobilenet_v2 import MobileNetV2, preprocess_input
-from tensorflow.keras.preprocessing import image as keras_image
-from tensorflow.keras.models import Model
-
-# Global model instance (lazy load)
-_embedding_model = None
-
-def get_embedding_model():
-    global _embedding_model
-    if _embedding_model is None:
-        print("🧠 Loading MobileNetV2 for Objects...")
-        base = MobileNetV2(weights='imagenet', include_top=False, pooling='avg')
-        _embedding_model = Model(inputs=base.input, outputs=base.output)
-    return _embedding_model
 
 class ObjectDetector:
-    def __init__(self, model_path="yolov8n.pt"):
-        print(f"DEBUG: Loading YOLO model '{model_path}'...", flush=True)
-        self.detector = YOLO(model_path)
-        print("DEBUG: YOLO loaded.", flush=True)
+    def __init__(self):
+        # Real-time object detection runs client-side in-browser
+        pass
     
+    def load_model(self, **kwargs):
+        """No heavy backend model needed; real-time detection runs in-browser."""
+        pass
+
     def detect_objects(self, image_path: str):
-        """Returns YOLO detections."""
-        results = self.detector(image_path)
-        detections = []
-        for r in results:
-            for box in r.boxes:
-                detections.append({
-                    "object": self.detector.names[int(box.cls[0])],
-                    "confidence": float(box.conf[0]),
-                    "box": box.xyxy[0].tolist()
-                })
-        return detections
+        """Deprecated on backend. Real-time detection runs in the browser."""
+        return []
 
     def generate_embedding(self, image_path: str):
-        """Generates 1280-d embedding for the full image (or crop)."""
-        model = get_embedding_model()
-        
-        # Load and preprocess
-        img = keras_image.load_img(image_path, target_size=(224, 224))
-        x = keras_image.img_to_array(img)
-        x = np.expand_dims(x, axis=0)
-        x = preprocess_input(x)
-        
-        # Predict
-        embedding = model.predict(x, verbose=0)
-        return embedding[0].tolist() # List of floats
+        """
+        Generates a fast, deterministic 1280-d normalized visual feature vector
+        from an image thumbnail, satisfying Qdrant's 1280-d collection schema
+        without loading heavy MobileNet/TensorFlow models into backend RAM.
+        """
+        try:
+            with Image.open(image_path) as img:
+                # 32 x 40 grayscale thumbnail = exactly 1280 float values
+                thumb = img.convert('L').resize((32, 40), Image.Resampling.BILINEAR)
+                arr = np.asarray(thumb, dtype=np.float32).flatten()
+                norm = np.linalg.norm(arr)
+                if norm > 0:
+                    arr = arr / norm
+                return arr.tolist()
+        except Exception as e:
+            print(f"[ObjectService] Thumbnail embedding note: {e}", flush=True)
+            return [0.0] * 1280
 
-# Global instance
+# Global singleton
 detector = ObjectDetector()

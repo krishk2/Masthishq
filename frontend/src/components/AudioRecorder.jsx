@@ -11,6 +11,10 @@ export default function AudioRecorder({ onRecordingComplete }) {
 
     const startRecording = async () => {
         try {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                alert('Microphone access requires HTTPS or localhost. If connecting on mobile via IP, enable chrome://flags/#unsafely-treat-insecure-origin-as-secure');
+                return;
+            }
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             mediaRecorderRef.current = new MediaRecorder(stream);
             chunksRef.current = [];

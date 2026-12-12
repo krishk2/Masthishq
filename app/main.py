@@ -2,70 +2,113 @@ import os
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2" # Suppress TF Info/Warnings
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
+# CRITICAL: Import torch & sentence_transformers before TensorFlow/Keras
+# to prevent the LLVM CommandLine duplicate option symbol collision:
+# "CommandLine Error: Option 'bitcode-mdindex-threshold' registered more than once!"
+try:
+    import torch  # noqa: F401
+    import sentence_transformers  # noqa: F401
+except ImportError:
+    pass
+
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, FileResponse
+
 from app.core.config import settings
+from app.db import init_db, close_db
+from app.routers import api_router
+from app.services.semantic_memory import semantic_memory
+from app.services.nlp_router import nlp_router
+from app.services.reminder_service import reminder_service
+from app.services.face_service import face_service
+from app.services.memory_service import memory_service
 
-# print("DEBUG: Importing API Router...", flush=True)
-from app.api.endpoints import router as api_router 
-# print("DEBUG: Importing Chat Endpoint...", flush=True)
-from app.api import chat_endpoint 
-# print("DEBUG: Imports Done.", flush=True) 
+def warmup_services():
+    """Warm up heavy AI models and scheduler in a background thread."""
+    print("🔥 Warming up AI models in background...", flush=True)
+    try:
+        # Load Torch-based models first to avoid LLVM option collision with TensorFlow/Keras
+        semantic_memory.load_model()
+        nlp_router.load_model()
+        reminder_service.load_model()
+        face_service.load_models()
+        memory_service.load_model()
+        reminder_service.ensure_vapid_keys()
+        reminder_service.start_scheduler()
+        print("✅ AI Models Ready", flush=True)
+    except Exception as e:
+        print(f"❌ Warmup Failed: {e}", flush=True)
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 1. Database Initialization (MongoDB + Qdrant)
+    await init_db()
+
+    # 2. Startup: Background warmup for AI models
+    thread = threading.Thread(target=warmup_services, daemon=True)
+    thread.start()
+    
+    yield
+    
+    # 3. Shutdown: Cleanly close DB connections
+    await close_db()
+
+# Application Factory / Instance
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    lifespan=lifespan
 )
 
-# CORS
+# CORS Configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_origin_regex=r"^https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Mount static files (for dashboard)
-app.mount("/static", StaticFiles(directory="static", html=True), name="static")
+# Static files mount
+static_dir = Path("static")
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory="static", html=True), name="static")
 
-# Include API router
+# Mount Domain Routers via Central Router
 app.include_router(api_router, prefix=settings.API_V1_STR)
-app.include_router(chat_endpoint.router, prefix=settings.API_V1_STR)
 
-# --- Frontend Serving (Deployment) ---
-# Check if frontend build exists (Render/Production)
-if os.path.exists("frontend/dist"):
+# --- Frontend Serving (Production / SPA) ---
+dist_dir = Path("frontend/dist")
+if dist_dir.exists():
     app.mount("/assets", StaticFiles(directory="frontend/dist/assets"), name="assets")
     
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
-        # Allow API calls to pass through
         if full_path.startswith("api"):
             return {"error": "Not Found"}
             
-        # Serve index.html for SPA routing
-        if "." not in full_path:
-            return FileResponse("frontend/dist/index.html")
-        
-        # Serve other static files if they exist
-        if os.path.exists(f"frontend/dist/{full_path}"):
-             return FileResponse(f"frontend/dist/{full_path}")
-             
+        target_file = dist_dir / full_path
+        if "." in full_path and target_file.exists():
+            return FileResponse(str(target_file))
+            
         return FileResponse("frontend/dist/index.html")
 
 @app.get("/")
 def root():
-    # If build exists, serve it
-    if os.path.exists("frontend/dist/index.html"):
+    if Path("frontend/dist/index.html").exists():
         return FileResponse("frontend/dist/index.html")
     return {"message": "Memory for the Forgotten API is running (Dev Mode)"}
 
-from fastapi.responses import HTMLResponse, FileResponse
 @app.get("/report", response_class=HTMLResponse)
 async def get_report_page():
-    if os.path.exists("app/templates/report.html"):
-        with open("app/templates/report.html", "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
-    return {"error": "Report template not found"}
+    report_file = Path("app/templates/report.html")
+    if report_file.exists():
+        return HTMLResponse(content=report_file.read_text(encoding="utf-8"))
+    return HTMLResponse(content="<h1>Report template not found</h1>", status_code=404)

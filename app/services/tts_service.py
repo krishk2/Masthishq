@@ -1,56 +1,34 @@
 
 import edge_tts
-import pygame
-import asyncio
+import base64
 import os
-import time
+import uuid
 
 # Voice Configuration
-# en-IN-NeerjaNeural (Female)
-# en-IN-PrabhatNeural (Male)
 VOICE = "en-IN-NeerjaNeural"
 
 class TTSService:
-    def __init__(self):
-        try:
-            pygame.mixer.init()
-        except Exception as e:
-            print(f"⚠️ Audio Init Failed (No device?): {e}")
-
-    async def speak(self, text: str):
-        """Generates and plays audio for the given text."""
-        print(f"🗣️ Speaking: {text}")
+    async def generate_audio_base64(self, text: str) -> str:
+        """Returns Data URI for audio: data:audio/mp3;base64,..."""
         if not text:
-            return
-
-        filename = f"speech_{int(time.time())}.mp3"
+            return None
+            
+        filename = f"speak_{uuid.uuid4()}.mp3"
         try:
             communicate = edge_tts.Communicate(text, VOICE)
             await communicate.save(filename)
             
-            # Play
-            if pygame.mixer.get_init():
-                pygame.mixer.music.load(filename)
-                pygame.mixer.music.play()
+            with open(filename, "rb") as f:
+                audio_bytes = f.read()
                 
-                # Wait until finished
-                # Note: This blocks the async loop logic if we just loop. 
-                # We use asyncio.sleep to yield.
-                while pygame.mixer.music.get_busy():
-                    await asyncio.sleep(0.1)
-                    
-                pygame.mixer.music.unload()
-            else:
-                print("🔇 Audio mixer not initialized, skipping playback.")
-
+            base64_audio = base64.b64encode(audio_bytes).decode("utf-8")
+            return f"data:audio/mp3;base64,{base64_audio}"
+            
         except Exception as e:
-            print(f"❌ TTS Error: {e}")
+            print(f"TTS Gen Error: {e}")
+            return None
         finally:
-            # Cleanup
             if os.path.exists(filename):
-                try:
-                    os.remove(filename)
-                except: 
-                    pass
+                os.remove(filename)
 
 tts_service = TTSService()

@@ -13,6 +13,30 @@ class Settings(BaseSettings):
     QDRANT_PATH: str = "qdrant_storage"
     
     GROQ_API_KEY: Optional[str] = None
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
+    
+    REDIS_HOST: str = "localhost"
+    REDIS_PORT: int = 6379
+    REDIS_PASSWORD: Optional[str] = None
+    
+    # Push Notifications
+    VAPID_PRIVATE_KEY: Optional[str] = None
+    VAPID_PUBLIC_KEY: Optional[str] = None
+    VAPID_CLAIMS_EMAIL: str = "mailto:admin@masthishq.ai"
+
+    # MongoDB Atlas (Auth & Sessions)
+    MONGO_URI: Optional[str] = None
+    SECRET_KEY: Optional[str] = None
+
+    # Validators to strip accidental whitespace/newlines
+    from pydantic import field_validator
+    
+    @field_validator("QDRANT_API_KEY", "GROQ_API_KEY", "QDRANT_URL", mode="before")
+    @classmethod
+    def strip_whitespace(cls, v: Optional[str]) -> Optional[str]:
+        if v and isinstance(v, str):
+            return v.strip()
+        return v
 
     def get_qdrant_url(self) -> str:
         if self.QDRANT_URL:

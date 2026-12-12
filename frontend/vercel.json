@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/v1/:path*",
+      "destination": "https://krishnakkp-masthishq.hf.space/api/v1/:path*"
+    },
+    {
+      "source": "/static/:path*",
+      "destination": "https://krishnakkp-masthishq.hf.space/static/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

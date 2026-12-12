@@ -3,93 +3,594 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Enrollment - Memory for the Forgotten</title>
+    <title>Caregiver Enrollment Portal - Masthishq</title>
     <style>
-        body { font-family: 'Segoe UI', sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; background-color: #f9f9f9; }
-        .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin-bottom: 20px; }
-        h1 { color: #333; }
-        h2 { border-bottom: 2px solid #eee; padding-bottom: 10px; margin-top: 0; }
-        .form-group { margin-bottom: 15px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; }
-        input[type="text"], textarea, select { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
-        button { background-color: #007bff; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; }
-        button:hover { background-color: #0056b3; }
-        .success { color: green; display: none; margin-top: 10px; }
+        :root {
+            --primary: #8b5cf6;
+            --primary-hover: #7c3aed;
+            --bg: #0f172a;
+            --card-bg: #1e293b;
+            --card-border: #334155;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --success: #10b981;
+            --danger: #ef4444;
+        }
+        * { box-sizing: border-box; }
+        body { 
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; 
+            max-width: 840px; 
+            margin: 0 auto; 
+            padding: 30px 20px; 
+            background-color: var(--bg); 
+            color: var(--text-main);
+        }
+        h1 { 
+            text-align: center; 
+            font-size: 2.2rem; 
+            margin-bottom: 8px; 
+            background: linear-gradient(135deg, #c084fc, #818cf8);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        p.subtitle { 
+            text-align: center; 
+            color: var(--text-muted); 
+            margin-top: 0; 
+            margin-bottom: 30px; 
+            font-size: 1.05rem; 
+        }
+        .card { 
+            background: var(--card-bg); 
+            padding: 28px; 
+            border-radius: 16px; 
+            border: 1px solid var(--card-border); 
+            box-shadow: 0 10px 25px rgba(0,0,0,0.3); 
+            margin-bottom: 30px; 
+        }
+        h2 { 
+            border-bottom: 1px solid var(--card-border); 
+            padding-bottom: 12px; 
+            margin-top: 0; 
+            color: #e2e8f0; 
+            display: flex; 
+            align-items: center; 
+            gap: 10px;
+            font-size: 1.4rem;
+        }
+        .form-group { margin-bottom: 20px; }
+        label { display: block; margin-bottom: 8px; font-weight: 600; color: #cbd5e1; font-size: 0.95rem; }
+        input[type="text"], input[type="file"], textarea, select { 
+            width: 100%; 
+            padding: 12px; 
+            border: 1px solid var(--card-border); 
+            border-radius: 8px; 
+            background: #0f172a; 
+            color: white; 
+            font-size: 1rem; 
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        input[type="text"]:focus, textarea:focus { border-color: var(--primary); }
+        textarea { height: 90px; resize: vertical; }
+
+        .media-tabs {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+        .media-tab-btn {
+            background: #334155;
+            color: #cbd5e1;
+            border: 1px solid transparent;
+            padding: 8px 16px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 500;
+            font-size: 0.9rem;
+            transition: 0.2s;
+        }
+        .media-tab-btn.active {
+            background: var(--primary);
+            color: white;
+        }
+
+        .camera-box {
+            position: relative;
+            background: #020617;
+            border: 2px solid var(--card-border);
+            border-radius: 12px;
+            overflow: hidden;
+            width: 100%;
+            max-width: 480px;
+            aspect-ratio: 4/3;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .camera-video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+        .face-oval {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -55%);
+            width: 180px;
+            height: 230px;
+            border: 2px dashed rgba(192, 132, 252, 0.8);
+            border-radius: 50%;
+            pointer-events: none;
+        }
+        .camera-controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }
+        .btn-cam {
+            background: #3b82f6;
+            color: white;
+            border: none;
+            padding: 9px 18px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 0.95rem;
+        }
+        .btn-cam:hover { background: #2563eb; }
+        .btn-cam.capture { background: var(--primary); }
+        .btn-cam.capture:hover { background: var(--primary-hover); }
+        .btn-cam.retake { background: #475569; }
+
+        .preview-box {
+            display: none;
+            margin-bottom: 16px;
+        }
+        .preview-img {
+            max-width: 240px;
+            border-radius: 8px;
+            border: 2px solid var(--primary);
+        }
+
+        .btn-submit { 
+            background: var(--success); 
+            color: white; 
+            padding: 14px 28px; 
+            border: none; 
+            border-radius: 8px; 
+            cursor: pointer; 
+            font-size: 1.1rem; 
+            font-weight: bold;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            transition: 0.2s;
+        }
+        .btn-submit:hover:not(:disabled) { background: #059669; }
+        .btn-submit:disabled { opacity: 0.6; cursor: not-allowed; }
+
+        .banner { 
+            padding: 12px 16px; 
+            border-radius: 8px; 
+            margin-top: 15px; 
+            display: none; 
+            font-weight: 500;
+        }
+        .banner.success { 
+            background: rgba(16, 185, 129, 0.15); 
+            border: 1px solid var(--success); 
+            color: #34d399; 
+            display: block;
+        }
+        .banner.error { 
+            background: rgba(239, 68, 68, 0.15); 
+            border: 1px solid var(--danger); 
+            color: #fca5a5; 
+            display: block;
+        }
+        .hidden { display: none !important; }
     </style>
 </head>
 <body>
-    <h1>Caregiver Enrollment Portal</h1>
+    <h1>Masthishq Enrollment Portal</h1>
+    <p class="subtitle">Enroll faces with live camera or photo upload into the memory graph.</p>
     
     <!-- Person Enrollment -->
     <div class="card">
-        <h2>Add Family Member</h2>
+        <h2>👤 Enroll Person (Face Recognition)</h2>
         <form id="personForm">
             <div class="form-group">
-                <label>Name</label>
-                <input type="text" id="name" placeholder="e.g. Ananya" required>
+                <label>Full Name *</label>
+                <input type="text" id="personName" placeholder="e.g. Sarah Connor" required>
             </div>
             <div class="form-group">
-                <label>Relation to Patient</label>
-                <input type="text" id="relation" placeholder="e.g. Daughter" required>
+                <label>Relationship to Patient</label>
+                <input type="text" id="personRelation" placeholder="e.g. Daughter, Brother, Caregiver" value="Acquaintance">
             </div>
+
+            <!-- Face Photo Section: Live Camera or Upload -->
             <div class="form-group">
-                <label>Upload Photos (Face)</label>
-                <input type="file" id="photos" multiple accept="image/*">
+                <label>Face Photo *</label>
+                <div class="media-tabs">
+                    <button type="button" class="media-tab-btn active" id="btnPersonModeCam">📷 Live Camera</button>
+                    <button type="button" class="media-tab-btn" id="btnPersonModeUpload">📁 Upload File</button>
+                </div>
+
+                <!-- Live Camera Section -->
+                <div id="personCamSection">
+                    <div class="camera-box">
+                        <video id="personVideo" autoplay playsinline muted class="camera-video"></video>
+                        <div class="face-oval"></div>
+                        <canvas id="personCanvas" style="display:none;"></canvas>
+                    </div>
+                    <div class="camera-controls">
+                        <button type="button" class="btn-cam capture" id="btnPersonCapture">Capture Face Photo</button>
+                        <button type="button" class="btn-cam retake hidden" id="btnPersonRetake">Retake</button>
+                    </div>
+                </div>
+
+                <!-- File Upload Section -->
+                <div id="personUploadSection" class="hidden">
+                    <input type="file" id="personFile" accept="image/*">
+                </div>
+
+                <!-- Captured Preview -->
+                <div id="personPreviewBox" class="preview-box">
+                    <img id="personPreviewImg" class="preview-img" alt="Captured Face Preview">
+                </div>
             </div>
+
+            <!-- Optional Voice Sample -->
             <div class="form-group">
-                <label>Upload Voice Sample (Greeting)</label>
-                <input type="file" id="voice" accept="audio/*">
+                <label>Voice Sample (Optional)</label>
+                <input type="file" id="personVoice" accept="audio/*">
             </div>
+
             <div class="form-group">
-                <label>Notes/Memory</label>
-                <textarea id="personNotes" placeholder="e.g. She visits every Sunday."></textarea>
+                <label>Notes / Important Memories</label>
+                <textarea id="personNotes" placeholder="e.g. She visits every Sunday and loves gardening."></textarea>
             </div>
-            <button type="submit">Enroll Person</button>
-            <div id="personMsg" class="success">✅ Successfully Enrolled!</div>
+
+            <button type="submit" class="btn-submit" id="btnPersonSubmit">Enroll Person</button>
+            <div id="personStatusBanner" class="banner"></div>
         </form>
     </div>
 
     <!-- Object Enrollment -->
     <div class="card">
-        <h2>Add Important Object</h2>
+        <h2>📦 Enroll Object (Belonging Recognition)</h2>
         <form id="objectForm">
             <div class="form-group">
-                <label>Object Name</label>
-                <input type="text" id="objName" placeholder="e.g. Medicine Box" required>
+                <label>Object Name *</label>
+                <input type="text" id="objName" placeholder="e.g. Blood Pressure Monitor, Reading Glasses" required>
             </div>
             <div class="form-group">
-                <label>Location/Description</label>
-                <input type="text" id="location" placeholder="e.g. On the kitchen counter" required>
+                <label>Location / Placement *</label>
+                <input type="text" id="objLocation" placeholder="e.g. On the bedside table next to the lamp" required>
             </div>
             <div class="form-group">
-                <label>Usage Instructions</label>
-                <input type="text" id="usage" placeholder="e.g. Take two pills after lunch">
+                <label>Usage Instructions (Optional)</label>
+                <input type="text" id="objUsage" placeholder="e.g. Take measurements every morning at 9 AM">
             </div>
+
             <div class="form-group">
-                <label>Object Photo</label>
-                <input type="file" id="objPhoto" accept="image/*">
+                <label>Object Photo *</label>
+                <div class="media-tabs">
+                    <button type="button" class="media-tab-btn active" id="btnObjModeCam">📷 Live Camera</button>
+                    <button type="button" class="media-tab-btn" id="btnObjModeUpload">📁 Upload File</button>
+                </div>
+
+                <div id="objCamSection">
+                    <div class="camera-box">
+                        <video id="objVideo" autoplay playsinline muted class="camera-video" style="transform:none;"></video>
+                        <canvas id="objCanvas" style="display:none;"></canvas>
+                    </div>
+                    <div class="camera-controls">
+                        <button type="button" class="btn-cam capture" id="btnObjCapture">Capture Object Photo</button>
+                        <button type="button" class="btn-cam retake hidden" id="btnObjRetake">Retake</button>
+                    </div>
+                </div>
+
+                <div id="objUploadSection" class="hidden">
+                    <input type="file" id="objFile" accept="image/*">
+                </div>
+
+                <div id="objPreviewBox" class="preview-box">
+                    <img id="objPreviewImg" class="preview-img" alt="Captured Object Preview">
+                </div>
             </div>
-            <button type="submit">Save Object</button>
-            <div id="objMsg" class="success">✅ Object Saved!</div>
+
+            <button type="submit" class="btn-submit" id="btnObjSubmit">Save Object</button>
+            <div id="objStatusBanner" class="banner"></div>
         </form>
     </div>
 
     <script>
-        // Placeholder scripts - will connect to API later
+        const API_BASE = window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')
+            ? '/api/v1'
+            : '/api/v1';
+
+        // Person State
+        let personStream = null;
+        let personBlob = null;
+        let personMode = 'camera';
+
+        // Object State
+        let objStream = null;
+        let objBlob = null;
+        let objMode = 'camera';
+
+        // Start Person Camera
+        async function startPersonCamera() {
+            try {
+                if (personStream) personStream.getTracks().forEach(t => t.stop());
+                personStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+                });
+                document.getElementById('personVideo').srcObject = personStream;
+            } catch (err) {
+                console.error("Camera error:", err);
+                showBanner('personStatusBanner', 'error', 'Camera access denied or unavailable. Please switch to file upload.');
+            }
+        }
+
+        // Start Object Camera
+        async function startObjCamera() {
+            try {
+                if (objStream) objStream.getTracks().forEach(t => t.stop());
+                objStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }
+                });
+                document.getElementById('objVideo').srcObject = objStream;
+            } catch (err) {
+                console.error("Camera error:", err);
+                showBanner('objStatusBanner', 'error', 'Camera access denied or unavailable. Please switch to file upload.');
+            }
+        }
+
+        // Person Mode Toggles
+        document.getElementById('btnPersonModeCam').onclick = () => {
+            personMode = 'camera';
+            document.getElementById('btnPersonModeCam').classList.add('active');
+            document.getElementById('btnPersonModeUpload').classList.remove('active');
+            document.getElementById('personCamSection').classList.remove('hidden');
+            document.getElementById('personUploadSection').classList.add('hidden');
+            if (!personBlob) startPersonCamera();
+        };
+
+        document.getElementById('btnPersonModeUpload').onclick = () => {
+            personMode = 'upload';
+            document.getElementById('btnPersonModeUpload').classList.add('active');
+            document.getElementById('btnPersonModeCam').classList.remove('active');
+            document.getElementById('personUploadSection').classList.remove('hidden');
+            document.getElementById('personCamSection').classList.add('hidden');
+            if (personStream) {
+                personStream.getTracks().forEach(t => t.stop());
+                personStream = null;
+            }
+        };
+
+        // Capture Person Photo
+        document.getElementById('btnPersonCapture').onclick = () => {
+            const video = document.getElementById('personVideo');
+            const canvas = document.getElementById('personCanvas');
+            if (!video.videoWidth) return;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            // Mirror
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            canvas.toBlob((blob) => {
+                if (blob) {
+                    personBlob = blob;
+                    const url = URL.createObjectURL(blob);
+                    document.getElementById('personPreviewImg').src = url;
+                    document.getElementById('personPreviewBox').style.display = 'block';
+                    document.getElementById('btnPersonRetake').classList.remove('hidden');
+                    document.getElementById('btnPersonCapture').classList.add('hidden');
+                }
+            }, 'image/jpeg', 0.92);
+        };
+
+        // Retake Person Photo
+        document.getElementById('btnPersonRetake').onclick = () => {
+            personBlob = null;
+            document.getElementById('personPreviewBox').style.display = 'none';
+            document.getElementById('btnPersonRetake').classList.add('hidden');
+            document.getElementById('btnPersonCapture').classList.remove('hidden');
+            startPersonCamera();
+        };
+
+        // Person File Input Change
+        document.getElementById('personFile').onchange = (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                personBlob = file;
+                document.getElementById('personPreviewImg').src = URL.createObjectURL(file);
+                document.getElementById('personPreviewBox').style.display = 'block';
+            }
+        };
+
+        // Object Mode Toggles
+        document.getElementById('btnObjModeCam').onclick = () => {
+            objMode = 'camera';
+            document.getElementById('btnObjModeCam').classList.add('active');
+            document.getElementById('btnObjModeUpload').classList.remove('active');
+            document.getElementById('objCamSection').classList.remove('hidden');
+            document.getElementById('objUploadSection').classList.add('hidden');
+            if (!objBlob) startObjCamera();
+        };
+
+        document.getElementById('btnObjModeUpload').onclick = () => {
+            objMode = 'upload';
+            document.getElementById('btnObjModeUpload').classList.add('active');
+            document.getElementById('btnObjModeCam').classList.remove('active');
+            document.getElementById('objUploadSection').classList.remove('hidden');
+            document.getElementById('objCamSection').classList.add('hidden');
+            if (objStream) {
+                objStream.getTracks().forEach(t => t.stop());
+                objStream = null;
+            }
+        };
+
+        // Capture Object Photo
+        document.getElementById('btnObjCapture').onclick = () => {
+            const video = document.getElementById('objVideo');
+            const canvas = document.getElementById('objCanvas');
+            if (!video.videoWidth) return;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            canvas.toBlob((blob) => {
+                if (blob) {
+                    objBlob = blob;
+                    const url = URL.createObjectURL(blob);
+                    document.getElementById('objPreviewImg').src = url;
+                    document.getElementById('objPreviewBox').style.display = 'block';
+                    document.getElementById('btnObjRetake').classList.remove('hidden');
+                    document.getElementById('btnObjCapture').classList.add('hidden');
+                }
+            }, 'image/jpeg', 0.92);
+        };
+
+        document.getElementById('btnObjRetake').onclick = () => {
+            objBlob = null;
+            document.getElementById('objPreviewBox').style.display = 'none';
+            document.getElementById('btnObjRetake').classList.add('hidden');
+            document.getElementById('btnObjCapture').classList.remove('hidden');
+            startObjCamera();
+        };
+
+        document.getElementById('objFile').onchange = (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                objBlob = file;
+                document.getElementById('objPreviewImg').src = URL.createObjectURL(file);
+                document.getElementById('objPreviewBox').style.display = 'block';
+            }
+        };
+
+        function showBanner(elementId, type, message) {
+            const banner = document.getElementById(elementId);
+            banner.className = `banner ${type}`;
+            banner.textContent = message;
+        }
+
+        // Handle Person Form Submission
         document.getElementById('personForm').onsubmit = async (e) => {
             e.preventDefault();
-            // TODO: integrated with backend API
-            console.log("Submitting person...");
-            document.getElementById('personMsg').style.display = 'block';
-            setTimeout(() => document.getElementById('personMsg').style.display = 'none', 3000);
+            const submitBtn = document.getElementById('btnPersonSubmit');
+
+            if (!personBlob) {
+                showBanner('personStatusBanner', 'error', 'Please capture or upload a clear face photo first.');
+                return;
+            }
+
+            const name = document.getElementById('personName').value.trim();
+            const relation = document.getElementById('personRelation').value.trim() || 'Acquaintance';
+            const notes = document.getElementById('personNotes').value.trim();
+            const voiceFile = document.getElementById('personVoice').files[0];
+
+            const formData = new FormData();
+            formData.append('name', name);
+            formData.append('relation', relation);
+            if (notes) formData.append('notes', notes);
+            formData.append('file', personBlob, `${name.replace(/\\s+/g, '_')}_face.jpg`);
+            if (voiceFile) {
+                formData.append('audio_file', voiceFile);
+            }
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Enrolling Person...';
+            showBanner('personStatusBanner', '', '');
+
+            try {
+                const res = await fetch(`${API_BASE}/remember/person`, {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    throw new Error(data.detail || 'Enrollment failed');
+                }
+                showBanner('personStatusBanner', 'success', `✅ Successfully enrolled ${name}! The patient will now recognize them.`);
+                document.getElementById('personForm').reset();
+                personBlob = null;
+                document.getElementById('personPreviewBox').style.display = 'none';
+                document.getElementById('btnPersonRetake').classList.add('hidden');
+                document.getElementById('btnPersonCapture').classList.remove('hidden');
+                if (personMode === 'camera') startPersonCamera();
+            } catch (err) {
+                showBanner('personStatusBanner', 'error', `❌ Error: ${err.message}`);
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Enroll Person';
+            }
         };
-        
+
+        // Handle Object Form Submission
         document.getElementById('objectForm').onsubmit = async (e) => {
             e.preventDefault();
-            console.log("Submitting object...");
-            document.getElementById('objMsg').style.display = 'block';
-            setTimeout(() => document.getElementById('objMsg').style.display = 'none', 3000);
+            const submitBtn = document.getElementById('btnObjSubmit');
+
+            if (!objBlob) {
+                showBanner('objStatusBanner', 'error', 'Please capture or upload an object photo first.');
+                return;
+            }
+
+            const name = document.getElementById('objName').value.trim();
+            const location = document.getElementById('objLocation').value.trim();
+            const usage = document.getElementById('objUsage').value.trim();
+
+            const formData = new FormData();
+            formData.append('name', name);
+            formData.append('location', location);
+            if (usage) formData.append('usage', usage);
+            formData.append('file', objBlob, `${name.replace(/\\s+/g, '_')}_obj.jpg`);
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Saving Object...';
+
+            try {
+                const res = await fetch(`${API_BASE}/remember/object`, {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    throw new Error(data.detail || 'Object enrollment failed');
+                }
+                showBanner('objStatusBanner', 'success', `✅ Successfully remembered ${name}!`);
+                document.getElementById('objectForm').reset();
+                objBlob = null;
+                document.getElementById('objPreviewBox').style.display = 'none';
+                document.getElementById('btnObjRetake').classList.add('hidden');
+                document.getElementById('btnObjCapture').classList.remove('hidden');
+                if (objMode === 'camera') startObjCamera();
+            } catch (err) {
+                showBanner('objStatusBanner', 'error', `❌ Error: ${err.message}`);
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Save Object';
+            }
         };
+
+        // Initialize camera on page load
+        window.addEventListener('DOMContentLoaded', () => {
+            startPersonCamera();
+        });
     </script>
 </body>
 </html>

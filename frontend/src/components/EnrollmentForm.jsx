@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import AudioRecorder from './AudioRecorder';
-import { UserPlus, PackagePlus, Save, X, Mic, Image as ImageIcon } from 'lucide-react';
+import { UserPlus, PackagePlus, Save, X, Mic, Image as ImageIcon, Camera, RefreshCw, Upload, Check, AlertCircle } from 'lucide-react';
 
 function EnrollmentForm({ type = 'person', onCancel, onSave }) {
     const [name, setName] = useState("");
@@ -8,20 +8,132 @@ function EnrollmentForm({ type = 'person', onCancel, onSave }) {
     const [age, setAge] = useState("");
     const [notes, setNotes] = useState("");
     const [audioBlob, setAudioBlob] = useState(null);
+    const [photoBlob, setPhotoBlob] = useState(null);
+    const [photoPreview, setPhotoPreview] = useState(null);
+    const [useCamera, setUseCamera] = useState(true);
+    const [cameraError, setCameraError] = useState(null);
+    const [formError, setFormError] = useState(null);
     const [avatarUrl, setAvatarUrl] = useState(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
+    const videoRef = useRef(null);
+    const canvasRef = useRef(null);
+    const fileInputRef = useRef(null);
+    const streamRef = useRef(null);
+
     const isPerson = type === 'person';
+
+    const startCamera = async () => {
+        setCameraError(null);
+        try {
+            if (streamRef.current) {
+                streamRef.current.getTracks().forEach(track => track.stop());
+            }
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+            });
+            streamRef.current = stream;
+            if (videoRef.current) {
+                videoRef.current.srcObject = stream;
+            }
+
+        } catch (err) {
+            console.error("Camera access error:", err);
+            setCameraError("Camera unavailable or permission denied. Please allow camera access or upload a photo.");
+    
+        }
+    };
+
+    const stopCamera = () => {
+        if (streamRef.current) {
+            streamRef.current.getTracks().forEach(track => track.stop());
+            streamRef.current = null;
+        }
+
+    };
+
+    useEffect(() => {
+        if (useCamera && !photoPreview) {
+            startCamera();
+        }
+        return () => stopCamera();
+    }, [useCamera, photoPreview]);
+
+    const capturePhoto = () => {
+        if (!videoRef.current || !canvasRef.current) return;
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+
+        if (video.videoWidth === 0 || video.videoHeight === 0) {
+            setCameraError("Camera video is not ready yet. Please wait a moment.");
+            return;
+        }
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        // Mirror the capture horizontally to match the mirrored selfie view
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        canvas.toBlob((blob) => {
+            if (blob) {
+                setPhotoBlob(blob);
+                setPhotoPreview(URL.createObjectURL(blob));
+                setFormError(null);
+                stopCamera();
+            }
+        }, 'image/jpeg', 0.92);
+    };
+
+    const retakePhoto = () => {
+        setPhotoBlob(null);
+        setPhotoPreview(null);
+        setFormError(null);
+        if (useCamera) {
+            startCamera();
+        }
+    };
+
+    const handleFileSelect = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            setPhotoBlob(file);
+            setPhotoPreview(URL.createObjectURL(file));
+            setFormError(null);
+            stopCamera();
+        }
+    };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        setIsSubmitting(true);
-        // Pass parent wrapper call
-        const result = await onSave({ name, relation, age, notes, audioBlob });
-        if (result && result.avatar_url) {
-            setAvatarUrl(result.avatar_url);
+        setFormError(null);
+
+        if (!photoBlob) {
+            setFormError("Please capture a live photo or upload an image of the person first.");
+            return;
         }
-        setIsSubmitting(false);
+
+        setIsSubmitting(true);
+        try {
+            const result = await onSave({
+                name,
+                relation,
+                age,
+                notes,
+                audioBlob,
+                imageBlob: photoBlob,
+                type
+            });
+            if (result && result.avatar_url) {
+                setAvatarUrl(result.avatar_url);
+            }
+        } catch (err) {
+            setFormError(err.response?.data?.detail || err.message || "Failed to enroll. Please try again.");
+        } finally {
+            setIsSubmitting(false);
+        }
     };
 
     return (
@@ -89,6 +201,152 @@ function EnrollmentForm({ type = 'person', onCancel, onSave }) {
                             </div>
                         </div>
                     )}
+
+                    {/* Live Camera Face Capture Section */}
+                    <div className="bg-slate-800/30 border border-slate-700/50 p-4 rounded-xl space-y-3">
+                        <div className="flex items-center justify-between">
+                            <label className="text-sm font-medium text-purple-300 flex items-center gap-2">
+                                <Camera size={16} /> {isPerson ? "Live Camera Face Capture" : "Live Object Capture"}
+                                <span className="text-xs text-rose-400 font-semibold">*Required</span>
+                            </label>
+                            
+                            {/* Toggle between Live Camera and File Upload */}
+                            <div className="flex items-center gap-1 bg-slate-800/80 p-1 rounded-lg border border-slate-700/60">
+                                <button
+                                    type="button"
+                                    onClick={() => { setUseCamera(true); if (!photoPreview) startCamera(); }}
+                                    className={`text-xs px-2.5 py-1 rounded-md font-medium transition-colors ${
+                                        useCamera ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                                    }`}
+                                >
+                                    Live Camera
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setUseCamera(false); stopCamera(); }}
+                                    className={`text-xs px-2.5 py-1 rounded-md font-medium transition-colors ${
+                                        !useCamera ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                                    }`}
+                                >
+                                    Upload Photo
+                                </button>
+                            </div>
+                        </div>
+
+                        {useCamera ? (
+                            <div className="camera-box relative rounded-xl overflow-hidden bg-black/60 border border-slate-700/60 flex flex-col items-center justify-center min-h-[220px]">
+                                {photoPreview ? (
+                                    // Captured Photo Snapshot View
+                                    <div className="relative w-full flex flex-col items-center p-3">
+                                        <div className="relative">
+                                            <img
+                                                src={photoPreview}
+                                                alt="Captured snapshot"
+                                                className="w-48 h-48 rounded-xl object-cover border-2 border-emerald-500 shadow-xl"
+                                            />
+                                            <div className="absolute top-2 right-2 bg-emerald-500 text-white p-1 rounded-full shadow-md">
+                                                <Check size={14} />
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-3 mt-3">
+                                            <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+                                                <Check size={14} /> Photo Captured
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={retakePhoto}
+                                                className="text-xs text-slate-300 hover:text-white bg-slate-700/80 hover:bg-slate-700 px-3 py-1 rounded-full flex items-center gap-1 transition-colors"
+                                            >
+                                                <RefreshCw size={12} /> Retake
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : cameraError ? (
+                                    // Camera Error
+                                    <div className="p-4 text-center max-w-xs">
+                                        <AlertCircle size={28} className="text-rose-400 mx-auto mb-2" />
+                                        <p className="text-xs text-rose-300 mb-3">{cameraError}</p>
+                                        <div className="flex gap-2 justify-center">
+                                            <button
+                                                type="button"
+                                                onClick={startCamera}
+                                                className="text-xs bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-lg font-medium"
+                                            >
+                                                Retry Camera
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => { setUseCamera(false); stopCamera(); }}
+                                                className="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded-lg font-medium"
+                                            >
+                                                Upload Instead
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    // Live Video Feed & Capture
+                                    <div className="relative w-full flex flex-col items-center p-2">
+                                        <div className="relative w-full max-w-[280px] aspect-[4/3] rounded-lg overflow-hidden bg-black shadow-inner">
+                                            <video
+                                                ref={videoRef}
+                                                autoPlay
+                                                playsInline
+                                                muted
+                                                className="w-full h-full object-cover transform scale-x-[-1]"
+                                            />
+                                            {/* Face Framing Overlay */}
+                                            {isPerson && (
+                                                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                                                    <div className="w-28 h-36 border-2 border-dashed border-purple-400/60 rounded-full animate-pulse"></div>
+                                                </div>
+                                            )}
+                                        </div>
+                                        <canvas ref={canvasRef} style={{ display: 'none' }} />
+                                        <button
+                                            type="button"
+                                            onClick={capturePhoto}
+                                            className="mt-3 mb-1 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white px-5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-purple-500/20 active:scale-95 transition-all"
+                                        >
+                                            <Camera size={16} /> {isPerson ? "Capture Face Photo" : "Capture Object Photo"}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            // File Upload Drop Area
+                            <div
+                                onClick={() => fileInputRef.current?.click()}
+                                className="border-2 border-dashed border-slate-700 hover:border-purple-500/50 rounded-xl p-4 text-center cursor-pointer bg-slate-800/20 hover:bg-slate-800/40 transition-all flex flex-col items-center justify-center min-h-[160px]"
+                            >
+                                {photoPreview ? (
+                                    <div className="flex flex-col items-center">
+                                        <img src={photoPreview} alt="Uploaded preview" className="w-28 h-28 rounded-xl object-cover border border-purple-500 mb-2 shadow-md" />
+                                        <p className="text-xs text-slate-300">Click to choose a different photo</p>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <Upload size={28} className="text-purple-400 mb-2" />
+                                        <p className="text-xs font-medium text-slate-300">Click to upload face photo</p>
+                                        <p className="text-[10px] text-slate-500 mt-1">Supports JPG, PNG, WEBP</p>
+                                    </>
+                                )}
+                                <input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={handleFileSelect}
+                                />
+                            </div>
+                        )}
+
+                        {formError && (
+                            <div className="flex items-center gap-2 text-rose-400 text-xs bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">
+                                <AlertCircle size={14} className="shrink-0" />
+                                <span>{formError}</span>
+                            </div>
+                        )}
+                    </div>
 
                     {/* Notes Field */}
                     <div className="form-group">

@@ -1,57 +1,61 @@
-
-from qdrant_client import QdrantClient
-from qdrant_client.models import VectorParams, Distance, PointStruct, Filter, FieldCondition, MatchValue
-from sentence_transformers import SentenceTransformer
-from app.core.config import settings
 import uuid
+import re
+from typing import Optional, List, Dict, Any
+from app.core.config import settings
+from app.db.qdrant import get_qdrant_client
+
+def tokenize_for_bm25(text: str) -> List[str]:
+    """Tokenize and normalize text for BM25 lexical matching."""
+    if not text:
+        return []
+    return re.findall(r'[a-zA-Z0-9]+', text.lower())
 
 class SemanticMemoryService:
     def __init__(self):
-        # Local model, small and fast
-        print("DEBUG: Loading Sentence Transformer...", flush=True)
-        self.encoder = SentenceTransformer('all-MiniLM-L6-v2') 
-        
-        if settings.QDRANT_MODE == "local":
-            self.client = QdrantClient(path=settings.QDRANT_PATH)
-        else:
-            self.client = QdrantClient(
-                url=settings.get_qdrant_url(),
-                api_key=settings.QDRANT_API_KEY
-            )
-            
+        self.encoder = None
+        self.client = None
         self.collection_name = "text_knowledge"
-        self._ensure_collection()
+
+    def load_model(self):
+        if self.encoder is None:
+            print("DEBUG: Loading Sentence Transformer...", flush=True)
+            from sentence_transformers import SentenceTransformer
+            self.encoder = SentenceTransformer('all-MiniLM-L6-v2')
+            
+        if self.client is None:
+            self.client = get_qdrant_client()
+            if self.client:
+                self._ensure_collection()
 
     def _ensure_collection(self):
+        from qdrant_client.models import VectorParams, Distance
         try:
             self.client.get_collection(self.collection_name)
         except Exception:
-            # all-MiniLM-L6-v2 outputs 384 dimensions
             self.client.recreate_collection(
                 collection_name=self.collection_name,
                 vectors_config=VectorParams(size=384, distance=Distance.COSINE)
             )
         
-        # Ensure Payload Index for filtering by name
-        try:
-            self.client.create_payload_index(
-                collection_name=self.collection_name,
-                field_name="name",
-                field_schema="keyword"
-            )
-        except Exception as e:
-            # Index might already exist
-            print(f"Index creation note: {e}")
+        # Ensure Payload Index for filtering by name (only needed on Qdrant Server mode)
+        if getattr(settings, "QDRANT_MODE", "local") != "local":
+            try:
+                self.client.create_payload_index(
+                    collection_name=self.collection_name,
+                    field_name="name",
+                    field_schema="keyword"
+                )
+            except Exception as e:
+                print(f"Index creation note: {e}", flush=True)
 
     def learn_person(self, person_data: dict):
-        """
-        Converts person data into semantic text memories.
-        """
+        self.load_model()
+        from qdrant_client.models import PointStruct
+
         name = person_data.get("name")
-        relation = person_data.get("relation")
+        relation = person_data.get("relation", "Unspecified")
         notes = person_data.get("notes", "")
         
-        # Create meaningful sentences
         texts = [
             f"{name} is my {relation}.",
             f"Notes about {name}: {notes}"
@@ -59,7 +63,8 @@ class SemanticMemoryService:
         
         points = []
         for txt in texts:
-            if not txt.strip(): continue
+            if not txt.strip():
+                continue
             embedding = self.encoder.encode(txt).tolist()
             
             points.append(PointStruct(
@@ -72,25 +77,28 @@ class SemanticMemoryService:
                     "type": "person_bio"
                 }
             ))
-            
-        self.client.upsert(
-            collection_name=self.collection_name,
-            points=points
-        )
-        print(f"Learned {len(points)} semantic facts about {name}")
 
-    def search_knowledge(self, query: str, context_name: str = None, limit=3):
-        """
-        Hybrid Search:
-        1. Semantic Vector Search
-        2. Optional Metadata Filter (if context_name provided)
-        """
+        if self.client:
+            self.client.upsert(
+                collection_name=self.collection_name,
+                points=points
+            )
+            print(f"Learned {len(points)} semantic facts about {name}", flush=True)
+        else:
+            print("ERROR: Qdrant client offline. Cannot save memory.", flush=True)
+
+    def search_dense(self, query: str, context_name: str = None, limit: int = 10, score_threshold: float = 0.35) -> List[Dict[str, Any]]:
+        """Dense semantic vector search using SentenceTransformer embeddings."""
+        self.load_model()
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+        if not self.client:
+            return []
+
         embedding = self.encoder.encode(query).tolist()
-        print(f"DEBUG: Executing query_points for '{query}'...")
         
         query_filter = None
         if context_name:
-            # Narrow down to specific person if context is active
             query_filter = Filter(
                 must=[
                     FieldCondition(key="name", match=MatchValue(value=context_name))
@@ -103,8 +111,172 @@ class SemanticMemoryService:
             query_filter=query_filter,
             limit=limit
         )
-        
-        return [match.payload for match in res.points]
 
-# Global Instance (Lazy load might be better to avoid startup lag, but simplified here)
+        # Fallback to unrestricted search if filtered search produced zero results
+        if not res.points and query_filter:
+            res = self.client.query_points(
+                collection_name=self.collection_name,
+                query=embedding,
+                limit=limit
+            )
+
+        dense_results = []
+        for pt in res.points:
+            score = getattr(pt, "score", 0.0)
+            if score >= score_threshold:
+                dense_results.append({
+                    "id": str(pt.id),
+                    "score": score,
+                    "payload": pt.payload
+                })
+        return dense_results
+
+    def search_bm25(self, query: str, context_name: str = None, limit: int = 10) -> List[Dict[str, Any]]:
+        """Sparse lexical keyword search using Okapi BM25."""
+        self.load_model()
+        if not self.client:
+            return []
+
+        try:
+            from rank_bm25 import BM25Okapi
+        except ImportError:
+            print("WARNING: rank-bm25 not installed. Skipping BM25 search.", flush=True)
+            return []
+
+        # Scroll all knowledge points
+        try:
+            res = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=500,
+                with_payload=True,
+                with_vectors=False
+            )
+            points = res[0] if res else []
+        except Exception as e:
+            print(f"BM25 Scroll Error: {e}", flush=True)
+            return []
+
+        if not points:
+            return []
+
+        # Filter by context_name if requested
+        candidate_points = points
+        if context_name:
+            filtered = [p for p in points if p.payload and p.payload.get("name") == context_name]
+            if filtered:
+                candidate_points = filtered
+
+        # Tokenize corpus
+        corpus_tokens = []
+        point_map = []
+        for p in candidate_points:
+            if not p.payload:
+                continue
+            text = p.payload.get("text", "")
+            name = p.payload.get("name", "")
+            relation = p.payload.get("relation", "")
+            # Combine text fields to give BM25 full lexical context
+            combined = f"{text} {name} {relation}".strip()
+            tokens = tokenize_for_bm25(combined)
+            if tokens:
+                corpus_tokens.append(tokens)
+                point_map.append(p)
+
+        if not corpus_tokens:
+            return []
+
+        query_tokens = tokenize_for_bm25(query)
+        if not query_tokens:
+            return []
+
+        bm25 = BM25Okapi(corpus_tokens)
+        scores = bm25.get_scores(query_tokens)
+
+        bm25_results = []
+        for idx, score in enumerate(scores):
+            if score > 0.0:
+                pt = point_map[idx]
+                bm25_results.append({
+                    "id": str(pt.id),
+                    "score": float(score),
+                    "payload": pt.payload
+                })
+
+        bm25_results.sort(key=lambda x: x["score"], reverse=True)
+        return bm25_results[:limit]
+
+    def search_hybrid(
+        self,
+        query: str,
+        context_name: str = None,
+        limit: int = 3,
+        score_threshold: float = 0.30,
+        dense_weight: float = 1.0,
+        bm25_weight: float = 1.0,
+        rrf_k: int = 60
+    ) -> List[Dict[str, Any]]:
+        """
+        Hybrid Vector Search combining:
+        1. Dense Semantic Embeddings (SentenceTransformers all-MiniLM-L6-v2)
+        2. Sparse Lexical BM25 (Okapi BM25)
+        Ranked via Reciprocal Rank Fusion (RRF).
+        """
+        self.load_model()
+        if not self.client:
+            print("ERROR: Qdrant client offline.", flush=True)
+            return []
+
+        print(f"DEBUG: Running Hybrid (Dense + BM25) Search for '{query}'...", flush=True)
+
+        dense_candidates = self.search_dense(query, context_name=context_name, limit=limit * 3, score_threshold=score_threshold)
+        bm25_candidates = self.search_bm25(query, context_name=context_name, limit=limit * 3)
+
+        doc_payloads = {}
+        rrf_scores = {}
+        doc_details = {}
+
+        # 1. Score Dense Candidates in RRF
+        for rank, item in enumerate(dense_candidates):
+            doc_id = item["id"]
+            doc_payloads[doc_id] = item["payload"]
+            score = dense_weight / (rrf_k + rank + 1)
+            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + score
+            doc_details.setdefault(doc_id, {})["dense_rank"] = rank + 1
+            doc_details[doc_id]["dense_score"] = item["score"]
+
+        # 2. Score BM25 Candidates in RRF
+        for rank, item in enumerate(bm25_candidates):
+            doc_id = item["id"]
+            doc_payloads[doc_id] = item["payload"]
+            score = bm25_weight / (rrf_k + rank + 1)
+            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + score
+            doc_details.setdefault(doc_id, {})["bm25_rank"] = rank + 1
+            doc_details[doc_id]["bm25_score"] = item["score"]
+
+        # 3. Sort by fused RRF score
+        sorted_docs = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)
+
+        matches = []
+        for doc_id, rrf_score in sorted_docs[:limit]:
+            info = doc_details.get(doc_id, {})
+            payload = doc_payloads[doc_id]
+            d_score = info.get("dense_score", 0.0)
+            b_score = info.get("bm25_score", 0.0)
+            print(f"DEBUG Hybrid match: RRF={rrf_score:.4f} (dense={d_score:.3f}, bm25={b_score:.3f}) -> {payload.get('text')}", flush=True)
+            matches.append(payload)
+
+        print(f"DEBUG: Hybrid search returned {len(matches)} point(s) for '{query}'", flush=True)
+        return matches
+
+    def search_knowledge(self, query: str, context_name: str = None, limit=3, score_threshold=0.30):
+        """Unified interface for knowledge search utilizing hybrid dense + BM25 retrieval."""
+        return self.search_hybrid(
+            query=query,
+            context_name=context_name,
+            limit=limit,
+            score_threshold=score_threshold
+        )
+
 semantic_memory = SemanticMemoryService()
+
+__all__ = ["SemanticMemoryService", "semantic_memory", "tokenize_for_bm25"]
