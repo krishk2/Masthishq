@@ -97,15 +97,19 @@ dist_dir = Path("frontend/dist")
 if dist_dir.exists():
     app.mount("/assets", StaticFiles(directory="frontend/dist/assets"), name="assets")
     
+    dist_root = dist_dir.resolve()
+
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
         if full_path.startswith("api"):
             return {"error": "Not Found"}
-            
-        target_file = dist_dir / full_path
-        if "." in full_path and target_file.exists():
+
+        # Serve only real files inside frontend/dist. Without the containment
+        # check, "/..%2F..%2F.env" would read files elsewhere on the server.
+        target_file = (dist_root / full_path).resolve()
+        if "." in full_path and target_file.is_file() and target_file.is_relative_to(dist_root):
             return FileResponse(str(target_file))
-            
+
         return FileResponse("frontend/dist/index.html")
 
 @app.get("/")

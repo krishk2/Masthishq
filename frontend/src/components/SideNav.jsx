@@ -68,7 +68,7 @@ const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName
             {/* TOP NAVIGATION BAR (Desktop & Mobile Header) */}
             <header className="topnav">
                 <div className="nav-brand" onClick={() => handleNavClick('landing')} style={{ cursor: 'pointer' }}>
-                    <Brain size={26} color="#a78bfa" className="shrink-0" />
+                    <img src="/favicon.svg" width={28} height={28} alt="" className="shrink-0" style={{ borderRadius: 7 }} />
                     <span className="brand-text">Masthishq</span>
                 </div>
 
@@ -202,7 +202,7 @@ const NavBar = ({ onViewChange, currentView, onLogout, isAuthenticated, userName
                     <div className="mobile-drawer-content" onClick={(e) => e.stopPropagation()}>
                         <div className="drawer-header">
                             <div className="flex items-center gap-2">
-                                <Brain size={24} color="#a78bfa" />
+                                <img src="/favicon.svg" width={26} height={26} alt="" style={{ borderRadius: 7 }} />
                                 <span className="brand-text">Masthishq</span>
                             </div>
                             <button className="close-btn" onClick={() => setMobileMenuOpen(false)}>
