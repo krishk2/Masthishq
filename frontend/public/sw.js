@@ -10,10 +10,10 @@ self.addEventListener('push', function (event) {
     }
     const options = {
         body: data.body || "You have a new scheduled reminder.",
-        icon: data.icon || '/vite.svg',
+        icon: data.icon || '/icon-192.png',
         image: data.image || null,
         vibrate: [100, 50, 100],
-        badge: '/vite.svg',
+        badge: '/favicon-32.png',
         data: {
             dateOfArrival: Date.now(),
             primaryKey: 1,
