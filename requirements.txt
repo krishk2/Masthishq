@@ -18,8 +18,9 @@ apscheduler
 keras-facenet
 tf-keras
 motor
-beanie
+beanie<2  # 2.x breaks the in-memory Mongo (mongomock-motor) used by the tests
 pymongo>=4.11.0
 passlib[argon2]
 python-jose[cryptography]
 pydantic[email]
+tzdata

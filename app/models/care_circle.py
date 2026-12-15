@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Optional
 from beanie import Document, Indexed
 from pydantic import Field
 
@@ -15,6 +16,9 @@ class CareCircle(Document):
     care_code: Indexed(str, unique=True)
     created_by: str  # user id of the creator
     created_at: datetime = Field(default_factory=datetime.now)
+    # Family's IANA timezone (e.g. "Asia/Kolkata"). Reminder times without an
+    # explicit timezone are read in it; unset means Asia/Kolkata.
+    timezone: Optional[str] = None
 
     class Settings:
         name = "care_circles"
