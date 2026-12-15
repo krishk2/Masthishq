@@ -66,9 +66,14 @@ export const reminderService = {
   async updateReminder(id, { text, dueTime, repeat, imageFile, removeImage = false } = {}) {
     const formData = new FormData();
     if (text !== undefined) formData.append('text', text);
-    if (dueTime) formData.append('due_time', dueTime);
+    // The timezone goes only with a new time picked here. On its own, a timezone moves the
+    // reminder to the same clock time in that zone, so editing just the text or photo from
+    // another country must not send it.
+    if (dueTime) {
+      formData.append('due_time', dueTime);
+      formData.append('timezone', currentTimezone());
+    }
     if (repeat) formData.append('repeat', repeat);
-    formData.append('timezone', currentTimezone());
     if (imageFile) {
       formData.append('image', imageFile, imageFileName(imageFile));
     } else if (removeImage) {
