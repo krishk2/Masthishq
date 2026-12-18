@@ -42,3 +42,6 @@ data/.secret_key
 
 .vscode/
 *.pt
+
+# Local assistant settings and worktrees
+.claude/

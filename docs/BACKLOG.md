@@ -1,10 +1,11 @@
 # Masthishq backlog: promised vs. built
 
 Audit of the pitch deck, the landing page and the README against the code on
-`feature/per-user-data` (December 2026). Each item names the worker agent in
-`.claude/agents/` that owns it, a rough estimate, and what "done" means.
+`feature/per-user-data` (December 2026). Each item names the area that owns it
+(backend-api, frontend-ui, ai-vision, voice-language, care-reports, qa-release),
+a rough estimate, and what "done" means.
 
-Estimates are working time for one agent plus your review. They are rough:
+Estimates are working time for one person plus review. They are rough:
 anything touching real devices, external accounts or real families can take longer.
 
 Status: ✅ works · 🟡 partly there or claimed wrongly · ❌ missing
