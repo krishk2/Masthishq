@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     ArrowRight,
     ArrowDown,
@@ -21,6 +21,8 @@ import {
     LogIn,
     Sparkles
 } from 'lucide-react';
+import { SECTION_LINKS, scrollToSection } from '../utils/landingSections';
+import MomentsCarousel from '../components/MomentsCarousel';
 
 const SERVICES = [
     {
@@ -139,17 +141,7 @@ const FOUNDERS = [
     { name: 'Swarnanjali Kondra', role: 'Co-founder', initials: 'SK' },
 ];
 
-const SECTION_LINKS = [
-    ['services', 'Services'],
-    ['how-it-works', 'How it works'],
-    ['privacy', 'Privacy'],
-    ['faq', 'FAQ'],
-    ['about', 'About'],
-];
-
-const scrollToId = (id) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-};
+const scrollToId = scrollToSection;
 
 // Fade sections in as they scroll into view (skipped for reduced motion via CSS).
 const useReveal = () => {
@@ -174,40 +166,30 @@ const useReveal = () => {
     return ref;
 };
 
+// The assistant's conversation, as it looks in the app (the hero picture).
 const HeroMockup = () => (
     <div className="lp-mock" aria-hidden="true">
-        <div className="lp-device">
-            <div className="lp-device-bar">
-                <span className="lp-device-brand">
-                    <img src="/favicon.svg" alt="" width={18} height={18} />
-                    Masthishq
-                </span>
-            </div>
-            <div className="lp-scene">
-                <span className="lp-live"><span className="lp-live-dot" /> Camera on</span>
-                <svg className="lp-person" viewBox="0 0 200 200" role="presentation">
-                    <defs>
-                        <linearGradient id="lp-skin" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0" stopColor="#3b3550" />
-                            <stop offset="1" stopColor="#272334" />
-                        </linearGradient>
-                    </defs>
-                    <circle cx="100" cy="78" r="38" fill="url(#lp-skin)" />
-                    <path d="M28 200c4-46 34-72 72-72s68 26 72 72z" fill="url(#lp-skin)" />
-                </svg>
-                <div className="lp-frame">
-                    <i /><i /><i /><i />
+        <div className="lp-chat">
+            <div className="lp-chat-head">
+                <span className="lp-chat-avatar"><img src="/favicon.svg" alt="" width={26} height={26} /></span>
+                <div>
+                    <strong>Masthishq Assistant</strong>
+                    <span className="lp-online"><span className="lp-live-dot" /> Online</span>
                 </div>
-                <div className="lp-id-card">
-                    <div className="lp-id-top">
-                        <span className="lp-avatar">RK</span>
+            </div>
+            <div className="lp-chat-body">
+                <div className="lp-bubble bot">Hello! I noticed Aunt May visited.</div>
+                <div className="lp-bubble user">Show me her photo.</div>
+                <div className="lp-bubble bot">
+                    Here is Aunt May.
+                    <div className="lp-photo-card">
+                        <span className="lp-avatar lg warm">AM</span>
                         <div>
-                            <strong>Ravi</strong>
-                            <span>Your son · 98% match</span>
+                            <strong>Aunt May</strong>
+                            <span>Your sister · visited on Sunday</span>
+                            <span className="lp-voice"><Volume2 size={14} /> Hear her voice</span>
                         </div>
                     </div>
-                    <p>He visits every Sunday. Last week you planted tulsi together.</p>
-                    <span className="lp-voice"><Volume2 size={14} /> Hear Ravi&apos;s voice</span>
                 </div>
             </div>
         </div>
@@ -246,25 +228,22 @@ const CircleMockup = () => (
     </div>
 );
 
-const LandingPage = ({ onGetStarted }) => {
+const LandingPage = ({ onGetStarted, onTrySample }) => {
     const rootRef = useReveal();
+    const [sampleState, setSampleState] = useState({ busy: false, error: '' });
+
+    const trySample = async (role) => {
+        setSampleState({ busy: role, error: '' });
+        try {
+            await onTrySample(role);
+        } catch (err) {
+            const detail = err?.response?.data?.detail;
+            setSampleState({ busy: false, error: typeof detail === 'string' ? detail : "The sample family couldn't be prepared. Please try again in a moment." });
+        }
+    };
 
     return (
         <div className="lp" ref={rootRef}>
-            {/* In-page navigation */}
-            <nav className="lp-subnav" aria-label="Page sections">
-                <div className="lp-subnav-inner">
-                    <div className="lp-subnav-links">
-                        {SECTION_LINKS.map(([id, label]) => (
-                            <button key={id} type="button" onClick={() => scrollToId(id)}>{label}</button>
-                        ))}
-                    </div>
-                    <button type="button" className="lp-btn lp-btn-primary lp-btn-sm" onClick={onGetStarted}>
-                        Get started
-                    </button>
-                </div>
-            </nav>
-
             {/* Hero */}
             <header className="lp-hero">
                 <div className="lp-wrap lp-hero-grid">
@@ -286,6 +265,20 @@ const LandingPage = ({ onGetStarted }) => {
                                 See how it works <ArrowDown size={18} />
                             </button>
                         </div>
+                        {onTrySample && (
+                            <div className="lp-sample">
+                                <p><strong>Just looking?</strong> Explore a ready-made sample family. No sign-up, nothing of yours to add.</p>
+                                <div className="lp-sample-actions">
+                                    <button type="button" className="lp-link" disabled={!!sampleState.busy} onClick={() => trySample('patient')}>
+                                        {sampleState.busy === 'patient' ? 'Preparing…' : 'Try it as the patient'} <ArrowRight size={16} />
+                                    </button>
+                                    <button type="button" className="lp-link" disabled={!!sampleState.busy} onClick={() => trySample('caregiver')}>
+                                        {sampleState.busy === 'caregiver' ? 'Preparing…' : 'Try it as a caregiver'} <ArrowRight size={16} />
+                                    </button>
+                                </div>
+                                {sampleState.error && <p className="lp-sample-error" role="alert">{sampleState.error}</p>}
+                            </div>
+                        )}
                         <ul className="lp-assurances">
                             <li><ShieldCheck size={16} /> Private care circle for every family</li>
                             <li><Globe size={16} /> Works in the browser, nothing to install</li>
@@ -313,6 +306,11 @@ const LandingPage = ({ onGetStarted }) => {
                     <p className="lp-source">Figures: World Health Organization, dementia fact sheet.</p>
                 </div>
             </section>
+
+            {/* A day with Masthishq (slideshow) */}
+            <div className="lp-moments">
+                <MomentsCarousel />
+            </div>
 
             {/* Services */}
             <section id="services" className="lp-section">
@@ -539,8 +537,8 @@ const LandingPage = ({ onGetStarted }) => {
                     --brand-tint: rgba(139, 92, 246, 0.12);
                     --warm: #fbbf77;
                     --warm-tint: rgba(251, 191, 119, 0.12);
-                    --serif: 'Fraunces', Georgia, 'Times New Roman', serif;
-                    --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+                    --serif: var(--font-display);
+                    --sans: var(--font-body);
                     background: var(--bg);
                     color: var(--text);
                     font-family: var(--sans);
@@ -585,23 +583,6 @@ const LandingPage = ({ onGetStarted }) => {
                 .lp-link:hover svg { transform: translateX(3px); }
 
                 /* Section nav */
-                .lp-subnav {
-                    position: sticky; top: 0; z-index: 20;
-                    background: rgba(10, 11, 16, 0.82);
-                    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-                    border-bottom: 1px solid var(--line);
-                }
-                .lp-subnav-inner {
-                    max-width: 1180px; margin: 0 auto; padding: 10px 28px;
-                    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-                }
-                .lp-subnav-links { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
-                .lp-subnav-links::-webkit-scrollbar { display: none; }
-                .lp-subnav-links button {
-                    background: none; border: none; color: var(--muted); cursor: pointer;
-                    font-size: 0.92rem; font-weight: 500; padding: 8px 12px; border-radius: 8px; white-space: nowrap;
-                }
-                .lp-subnav-links button:hover { color: var(--text); background: rgba(255,255,255,0.04); }
 
                 /* Hero */
                 .lp-hero {
@@ -625,6 +606,16 @@ const LandingPage = ({ onGetStarted }) => {
                 .lp-hero h1 em { font-style: italic; color: var(--warm); }
                 .lp-lead { font-size: 1.2rem; color: var(--soft); max-width: 36rem; margin-bottom: 36px; }
                 .lp-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+                .lp-sample {
+                    margin-top: 26px; padding: 16px 18px; border-radius: 14px; max-width: 36rem;
+                    background: var(--warm-tint); border: 1px solid rgba(251,191,119,0.28);
+                }
+                .lp-sample p { color: var(--soft); font-size: 0.98rem; margin: 0 0 10px; }
+                .lp-sample strong { color: var(--warm); }
+                .lp-sample-actions { display: flex; flex-wrap: wrap; gap: 10px 26px; }
+                .lp-sample .lp-link { margin-top: 0; color: var(--text); min-height: 40px; }
+                .lp-sample .lp-link:disabled { opacity: 0.6; cursor: progress; }
+                .lp-sample-error { margin: 10px 0 0 !important; color: #fecaca !important; }
                 .lp-assurances {
                     list-style: none; padding: 0; margin: 32px 0 0;
                     display: flex; flex-wrap: wrap; gap: 10px 28px; color: var(--muted); font-size: 0.95rem;
@@ -633,42 +624,42 @@ const LandingPage = ({ onGetStarted }) => {
                 .lp-assurances svg { color: var(--brand); }
 
                 /* Hero mockup */
-                .lp-mock { position: relative; padding: 36px 28px 48px; }
-                .lp-device {
-                    background: var(--surface); border: 1px solid var(--line-strong); border-radius: 26px;
-                    padding: 14px; box-shadow: 0 40px 80px -30px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.02) inset;
+                .lp-mock { position: relative; padding: 76px 28px 64px; }
+                .lp-chat {
+                    background: var(--surface); border: 1px solid var(--line-strong); border-radius: 24px;
+                    box-shadow: 0 40px 80px -30px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.02) inset;
+                    overflow: hidden;
                 }
-                .lp-device-bar { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 12px; font-size: 0.8rem; }
-                .lp-device-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--soft); }
-                .lp-device-brand img { border-radius: 5px; }
-                .lp-live {
-                    position: absolute; top: 14px; left: 14px; z-index: 2;
-                    display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--soft);
-                    background: rgba(10, 11, 16, 0.6); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px;
+                .lp-chat-head {
+                    display: flex; align-items: center; gap: 12px; padding: 16px 20px;
+                    border-bottom: 1px solid var(--line); background: rgba(255,255,255,0.02);
                 }
+                .lp-chat-head strong { display: block; font-size: 1rem; line-height: 1.25; }
+                .lp-chat-avatar {
+                    display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
+                    background: var(--brand-tint); border: 1px solid rgba(139,92,246,0.35);
+                }
+                .lp-chat-avatar img { border-radius: 6px; }
+                .lp-online { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #4ade80; }
                 .lp-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 0 3px rgba(74,222,128,0.18); }
-                .lp-scene {
-                    position: relative; height: 380px; border-radius: 16px; overflow: hidden;
-                    background: linear-gradient(160deg, #1d1a2b 0%, #14121d 55%, #0f0e16 100%);
+                .lp-chat-body { display: flex; flex-direction: column; gap: 12px; padding: 22px 20px 26px; min-height: 300px; }
+                .lp-bubble {
+                    max-width: 82%; padding: 12px 16px; border-radius: 18px; font-size: 0.98rem; line-height: 1.45;
+                    animation: lp-bubble-in 0.5s ease both;
                 }
-                .lp-person { position: absolute; left: 50%; top: 26px; width: 52%; transform: translateX(-50%); opacity: 0.95; }
-                .lp-frame { position: absolute; left: 50%; top: 40px; width: 33%; aspect-ratio: 1; transform: translateX(-50%); }
-                .lp-frame i { position: absolute; width: 22px; height: 22px; border-color: var(--warm); border-style: solid; }
-                .lp-frame i:nth-child(1) { top: 0; left: 0; border-width: 2px 0 0 2px; border-radius: 6px 0 0 0; }
-                .lp-frame i:nth-child(2) { top: 0; right: 0; border-width: 2px 2px 0 0; border-radius: 0 6px 0 0; }
-                .lp-frame i:nth-child(3) { bottom: 0; left: 0; border-width: 0 0 2px 2px; border-radius: 0 0 0 6px; }
-                .lp-frame i:nth-child(4) { bottom: 0; right: 0; border-width: 0 2px 2px 0; border-radius: 0 0 6px 0; }
-                .lp-id-card {
-                    position: absolute; left: 16px; right: 16px; bottom: 16px;
-                    background: rgba(17, 19, 26, 0.92); backdrop-filter: blur(10px);
-                    border: 1px solid var(--line-strong); border-radius: 14px; padding: 14px 16px;
-                    font-size: 0.88rem; color: var(--soft);
+                .lp-bubble.bot { align-self: flex-start; background: var(--surface-2); border: 1px solid var(--line); border-bottom-left-radius: 6px; color: var(--text); }
+                .lp-bubble.user { align-self: flex-end; background: var(--brand-strong); color: #fff; border-bottom-right-radius: 6px; }
+                .lp-bubble:nth-child(2) { animation-delay: 0.9s; }
+                .lp-bubble:nth-child(3) { animation-delay: 1.8s; }
+                @keyframes lp-bubble-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+                .lp-photo-card {
+                    display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 12px 14px;
+                    border-radius: 14px; background: rgba(10, 11, 16, 0.55); border: 1px solid var(--line-strong);
                 }
-                .lp-id-top { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
-                .lp-id-top strong { display: block; color: var(--text); font-size: 1rem; line-height: 1.2; }
-                .lp-id-top span { color: var(--muted); font-size: 0.8rem; }
-                .lp-id-card p { line-height: 1.5; margin-bottom: 10px; }
-                .lp-voice { display: inline-flex; align-items: center; gap: 6px; color: var(--warm); font-weight: 600; font-size: 0.82rem; }
+                .lp-photo-card strong { display: block; color: var(--text); font-size: 1rem; line-height: 1.25; }
+                .lp-photo-card span:not(.lp-avatar) { display: block; color: var(--muted); font-size: 0.82rem; }
+                .lp-photo-card .lp-voice { margin-top: 4px; }
+                .lp-voice { display: inline-flex !important; align-items: center; gap: 6px; color: var(--warm) !important; font-weight: 600; font-size: 0.82rem; }
                 .lp-avatar {
                     display: inline-grid; place-items: center; flex-shrink: 0;
                     width: 38px; height: 38px; border-radius: 50%;
@@ -688,7 +679,7 @@ const LandingPage = ({ onGetStarted }) => {
                 }
                 .lp-float strong { display: block; color: var(--text); font-size: 0.88rem; line-height: 1.35; }
                 .lp-float-a { top: 0; right: 0; }
-                .lp-float-b { bottom: 4px; left: 0; animation-delay: -3s; }
+                .lp-float-b { bottom: -6px; left: 0; animation-delay: -3s; }
                 .lp-float-icon {
                     display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 10px;
                     background: var(--brand-tint); color: #c4b5fd;
@@ -706,7 +697,14 @@ const LandingPage = ({ onGetStarted }) => {
                 .lp-source { grid-column: 1 / -1; margin-top: 20px; color: #71717a; font-size: 0.8rem; }
 
                 /* Sections */
-                .lp-section { padding: 112px 0; scroll-margin-top: 56px; }
+                .lp-section { padding: 112px 0; scroll-margin-top: 8px; }
+                .lp-moments { padding: 40px 0 8px; }
+                @media (max-width: 760px) {
+                    /* Services become a swipeable row on phones. */
+                    .lp-services { display: flex !important; overflow-x: auto; scroll-snap-type: x mandatory; gap: 14px; padding-bottom: 6px; scrollbar-width: none; margin: 0 -20px; padding-left: 20px; padding-right: 20px; }
+                    .lp-services::-webkit-scrollbar { display: none; }
+                    .lp-services > .lp-service { flex: 0 0 82%; scroll-snap-align: center; }
+                }
                 .lp-section-alt { background: var(--surface); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
                 .lp-head { max-width: 44rem; margin: 0 auto 56px; text-align: center; }
                 .lp-head.left { margin: 0 0 40px; text-align: left; }
@@ -829,7 +827,7 @@ const LandingPage = ({ onGetStarted }) => {
                 .lp-reveal.is-in { opacity: 1; transform: none; }
                 @media (prefers-reduced-motion: reduce) {
                     .lp-reveal { opacity: 1; transform: none; transition: none; }
-                    .lp-float { animation: none; }
+                    .lp-float, .lp-bubble { animation: none; }
                     .lp-btn, .lp-link svg { transition: none; }
                 }
 
@@ -844,14 +842,14 @@ const LandingPage = ({ onGetStarted }) => {
                 }
                 @media (max-width: 720px) {
                     .lp { font-size: 16px; }
-                    .lp-wrap, .lp-subnav-inner { padding-left: 20px; padding-right: 20px; }
+                    .lp-wrap { padding-left: 20px; padding-right: 20px; }
                     .lp-hero { padding: 56px 0 64px; }
                     .lp-lead { font-size: 1.08rem; }
                     .lp-actions .lp-btn { flex: 1 1 100%; }
-                    .lp-mock { padding: 28px 0 96px; }
+                    .lp-mock { padding: 80px 0 84px; }
                     .lp-float { max-width: 240px; padding: 10px 12px; }
                     .lp-float-a { right: -6px; }
-                    .lp-scene { height: 340px; }
+                    .lp-chat-body { min-height: 0; }
                     .lp-facts-grid { grid-template-columns: 1fr; gap: 22px; }
                     .lp-fact, .lp-fact:first-child { border-left: none; padding: 0; }
                     .lp-section, .lp-cta-section { padding: 72px 0; }
@@ -860,7 +858,6 @@ const LandingPage = ({ onGetStarted }) => {
                     .lp-audience { padding: 28px 24px; }
                     .lp-cta { padding: 36px 24px; }
                     .lp-footer-grid { grid-template-columns: 1fr 1fr; }
-                    .lp-subnav-inner .lp-btn-sm { display: none; }
                 }
             `}</style>
         </div>

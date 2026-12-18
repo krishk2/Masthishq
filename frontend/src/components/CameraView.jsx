@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useState, useCallback, useImperativeHandle, forwardRef } from 'react';
 import { Camera, RefreshCw, Sparkles } from 'lucide-react';
 import { loadBrowserDetector, detectObjectsInBrowser, getObjectEmoji } from '../services/browserDetector';
-import { initSmolVLM, subscribeSmolVLM, getSmolVLMStatus } from '../services/smolvlmService';
+import { warmUpVisionWhenIdle, subscribeSmolVLM, getSmolVLMStatus } from '../services/smolvlmService';
 
 const CameraView = forwardRef(function CameraView(
   {
@@ -24,6 +24,15 @@ const CameraView = forwardRef(function CameraView(
   const streamRef = useRef(null);
   const detectedObjectsRef = useRef([]);
 
+  // Load the face guide while the camera looks for people, so a picture
+  // without a face can be answered at once (see handleCapture in App).
+  useEffect(() => {
+    if (!isActive || cameraMode !== 'person') return;
+    import('../services/faceDetector')
+      .then((m) => m.loadFaceDetector())
+      .catch(() => { /* optional */ });
+  }, [isActive, cameraMode]);
+
   const onObjectsDetectedRef = useRef(onObjectsDetected);
   useEffect(() => {
     onObjectsDetectedRef.current = onObjectsDetected;
@@ -40,11 +49,9 @@ const CameraView = forwardRef(function CameraView(
       setVlmState(state);
     });
 
-    if (isActive) {
-      initSmolVLM().catch((err) => {
-        console.warn('SmolVLM background warm-up note:', err.message);
-      });
-    }
+    // On a capable device, get on-device vision ready while the camera is in use.
+    // Until it is ready, "Describe" uses cloud vision, so nobody waits for the download.
+    if (isActive) warmUpVisionWhenIdle();
 
     return () => {
       unsub();
@@ -293,6 +300,18 @@ const CameraView = forwardRef(function CameraView(
     ref,
     () => ({
       captureSnapshot: (options) => captureFrame(options),
+      // For guided checks: the live video, and a still frame that does not go
+      // through onCapture (the caller decides what to do with it).
+      getVideo: () => videoRef.current,
+      grabFrame: () => new Promise((resolve, reject) => {
+        const video = videoRef.current;
+        if (!video?.videoWidth) return reject(new Error('Camera not ready'));
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('No frame'))), 'image/jpeg', 0.92);
+      }),
       getDetectedObjects: () => detectedObjectsRef.current || [],
       isReady: () => {
         const v = videoRef.current;
@@ -380,12 +399,10 @@ const CameraView = forwardRef(function CameraView(
             <Sparkles size={11} className={vlmState.status === 'ready' ? 'text-purple-300' : 'text-slate-400'} />
             <span className="status-text">
               {vlmState.status === 'ready'
-                ? `Florence-2 (${(vlmState.device || 'gpu').toUpperCase()})`
+                ? 'On-device vision'
                 : vlmState.status === 'loading'
-                ? `Florence-2 ${vlmState.progress}%`
-                : vlmState.status === 'error'
-                ? 'Cloud Vision'
-                : 'Florence-2 Ready'}
+                ? `Cloud vision · on-device ${vlmState.progress}%`
+                : 'Cloud vision'}
             </span>
           </div>
 
@@ -404,7 +421,7 @@ const CameraView = forwardRef(function CameraView(
               onClick={captureForVlm}
               disabled={isProcessing || !!error}
               className="vlm-describe-btn"
-              title="Dense Scene Description & OCR (Florence-2)"
+              title="Describe what the camera sees, or read text"
             >
               <Sparkles size={15} className="text-purple-200" />
               <span>Describe</span>

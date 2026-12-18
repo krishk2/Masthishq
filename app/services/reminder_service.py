@@ -122,31 +122,43 @@ class ReminderService:
                 self._ensure_collection()
 
     def _get_encoder(self):
-        """Reuse shared sentence transformer from semantic_memory to prevent duplicate models in RAM."""
+        """The shared text embedder (one model in RAM); loading it also re-encodes old vectors."""
         if self.encoder is None:
             try:
                 from app.services.semantic_memory import semantic_memory
-                if semantic_memory.encoder is None:
-                    semantic_memory.load_model()
-                self.encoder = semantic_memory.encoder
+                semantic_memory.load_model()
+                self.encoder = semantic_memory.embedder
             except Exception as e:
-                print(f"DEBUG: SentenceTransformer load note: {e}. Using dummy embedding fallback.", flush=True)
+                print(f"DEBUG: text embedder load note: {e}. Using dummy embedding fallback.", flush=True)
                 self.encoder = "fallback"
         return self.encoder
 
     def _encode_text(self, text: str) -> List[float]:
-        """Generate 384-dimensional embedding with safe fallback."""
+        """Vector of a stored reminder text, with a safe fallback."""
+        return self._embed(text, query=False)
+
+    def _encode_query(self, text: str) -> List[float]:
+        """Vector of a question about reminders."""
+        return self._embed(text, query=True)
+
+    def _embed(self, text: str, query: bool) -> List[float]:
+        from app.services.text_embedder import text_embedder
         encoder = self._get_encoder()
         if encoder != "fallback":
             try:
-                return encoder.encode(text).tolist()
+                return encoder.query(text) if query else encoder.passage(text)
             except Exception:
                 pass
-        return [0.0] * 384
+        return [0.0] * text_embedder.dim
 
     def _ensure_collection(self):
         if self.client:
             init_qdrant_collections(self.client)
+
+    @staticmethod
+    def _embed_model_name() -> str:
+        from app.services.text_embedder import text_embedder
+        return text_embedder.name
 
     # --- Subscription Management ---
 
@@ -357,14 +369,19 @@ class ReminderService:
             "timezone": p.get("timezone") or DEFAULT_TIMEZONE,
             "repeat": repeat,
             "image_url": p.get("image_url"),
+            "voice_url": p.get("voice_url"),
+            "from_name": p.get("from_name"),
             "status": status,
             "created_by": p.get("created_by"),
             "created_at": to_iso_utc(created) if created else None,
+            "last_notified_at": _ts_to_iso(p.get("last_notified_at")),
+            "acknowledged": _is_acknowledged(p),
         }
 
     def add_reminder(self, text: str, due_time: str = None, circle_id: str = None, user_id: str = None,
                      timezone: str = None, repeat: str = None, image_url: str = None,
-                     strict: bool = False, now: datetime = None) -> dict:
+                     strict: bool = False, now: datetime = None, voice_url: str = None,
+                     from_name: str = None) -> dict:
         """
         Store a reminder for a care circle and return it as a Reminder object.
 
@@ -375,6 +392,10 @@ class ReminderService:
         """
         require_circle(circle_id)
         text = (text or "").strip()
+        from_name = (from_name or "").strip() or None
+        if not text and voice_url:
+            # A voice-note reminder needs no text; this is what notifications and search show.
+            text = f"Voice message from {from_name}" if from_name else "Voice message from your family"
         if not text:
             raise ReminderTimeError("Please say what the reminder is for.")
         due_time = (due_time or "").strip() or None
@@ -408,9 +429,12 @@ class ReminderService:
             "due_time": due_time,
             **self._schedule_fields(schedule, tz_name, repeat),
             "image_url": image_url,
+            "voice_url": voice_url,
+            "from_name": from_name,
             "created_at": (now or utc_now()).timestamp(),
             "status": "pending",
             "created_by": user_id,
+            "embed_model": self._embed_model_name(),
             CIRCLE_KEY: circle_id,
         }
 
@@ -428,10 +452,15 @@ class ReminderService:
 
     def add_reminder_with_image(self, text: str, image_url: str = None, due_time: str = None,
                                 circle_id: str = None, user_id: str = None, timezone: str = None,
-                                repeat: str = None, now: datetime = None) -> dict:
-        """Caregiver reminder with an optional image. The time must parse (ReminderTimeError otherwise)."""
+                                repeat: str = None, now: datetime = None, voice_url: str = None,
+                                from_name: str = None) -> dict:
+        """
+        Caregiver reminder with an optional photo and/or voice note. The time must
+        parse (ReminderTimeError otherwise); text may be empty when there is a voice note.
+        """
         return self.add_reminder(text, due_time, circle_id, user_id, timezone=timezone, repeat=repeat,
-                                 image_url=image_url, strict=True, now=now)
+                                 image_url=image_url, strict=True, now=now, voice_url=voice_url,
+                                 from_name=from_name)
 
     @staticmethod
     def _valid_id(reminder_id) -> Optional[str]:
@@ -508,7 +537,7 @@ class ReminderService:
 
     def update_reminder(self, circle_id: str, reminder_id: str, text: str = None, due_time: str = None,
                         repeat: str = None, timezone: str = None, image_url=_UNSET,
-                        now: datetime = None) -> Optional[dict]:
+                        now: datetime = None, voice_url=_UNSET) -> Optional[dict]:
         """
         Edit a reminder of this care circle. Returns the updated Reminder, or None
         if it does not exist in the circle. Raises ReminderTimeError for a bad time.
@@ -528,9 +557,13 @@ class ReminderService:
             if not text:
                 raise ReminderTimeError("The reminder text cannot be empty.")
             fields["text"] = text
+            fields["embed_model"] = self._embed_model_name()
 
         if image_url is not self._UNSET:
             fields["image_url"] = image_url
+
+        if voice_url is not self._UNSET:
+            fields["voice_url"] = voice_url
 
         if due_time is not None or repeat is not None or timezone is not None:
             tz_name = normalize_timezone(timezone or current.get("timezone"))
@@ -606,7 +639,7 @@ class ReminderService:
                 print(f"DEBUG: get_reminders scroll note: {e}", flush=True)
                 return []
 
-        embedding = self._encode_text(query)
+        embedding = self._encode_query(query)
         try:
             search_result = self.client.query_points(
                 collection_name=self.collection_name,
@@ -614,16 +647,56 @@ class ReminderService:
                 limit=top_k,
                 query_filter=pending_here
             )
+            from app.services.text_embedder import text_embedder
+            hits = text_embedder.keep([{"score": hit.score, "hit": hit} for hit in search_result.points])
             results = []
-            for hit in search_result.points:
-                if hit.score > 0.4:
-                    item = dict(hit.payload or {})
-                    item["id"] = hit.id
-                    results.append(item)
+            for h in hits:
+                item = dict(h["hit"].payload or {})
+                item["id"] = h["hit"].id
+                results.append(item)
             return results
         except Exception as e:
             print(f"DEBUG: get_reminders search note: {e}", flush=True)
             return []
+
+    # --- In-app delivery -------------------------------------------------------
+    #
+    # Push notifications only reach devices that turned them on. The patient's app
+    # also asks for "active" reminders: ones that fired recently and that nobody
+    # has marked as heard since. Daily reminders become active again each day,
+    # because each firing sets a newer last_notified_at.
+
+    ACTIVE_WINDOW_HOURS = 12
+
+    def active_reminders(self, circle_id: str, now: datetime = None) -> List[dict]:
+        """Reminders of this circle that fired in the last ACTIVE_WINDOW_HOURS and are not yet acknowledged."""
+        require_circle(circle_id)
+        self.load_model()
+        if not self.client:
+            return []
+        since = (now or utc_now()).timestamp() - self.ACTIVE_WINDOW_HOURS * 3600
+        out = []
+        for p in self._scroll_all(circle_filter(circle_id)):
+            payload = p.payload or {}
+            fired = payload.get("last_notified_at")
+            if payload.get("status") == "cancelled" or not fired or fired < since:
+                continue
+            if _is_acknowledged(payload):
+                continue
+            out.append(self.to_api(payload, p.id))
+        out.sort(key=lambda r: r["last_notified_at"] or "")
+        return out
+
+    def acknowledge(self, circle_id: str, reminder_id: str, now: datetime = None) -> Optional[dict]:
+        """Mark the latest firing of a reminder as heard. None if it is not in the circle."""
+        current = self.get_reminder(circle_id, reminder_id)
+        if current is None:
+            return None
+        # Acknowledging always covers the latest firing, even with a skewed clock.
+        acked = max((now or utc_now()).timestamp(), float(current.get("last_notified_at") or 0))
+        fields = {"acknowledged_at": acked}
+        self._set_payload(circle_id, current["id"], fields)
+        return self.to_api({**current, **fields}, current["id"])
 
     # --- Background Scheduler ---
 
@@ -715,11 +788,12 @@ class ReminderService:
                     if due is not None and due > now:
                         continue
 
-                    text = r.get("text", "Medicine Reminder")
+                    text = r.get("text") or "Reminder"
+                    sender = r.get("from_name")
                     print(f"🔔 Sending Push Notification for Reminder {rid}", flush=True)
                     try:
                         self.send_push_notification(
-                            title="Medicine Reminder",
+                            title=f"Reminder from {sender}" if sender else "Reminder",
                             body=text,
                             circle_id=owner,
                             image_url=r.get("image_url")
@@ -742,6 +816,21 @@ class ReminderService:
             except Exception as e:
                 print(f"Scheduler Error: {e}", flush=True)
         return fired
+
+
+def _ts_to_iso(ts) -> Optional[str]:
+    if not ts:
+        return None
+    try:
+        return to_iso_utc(datetime.fromtimestamp(float(ts), tz=UTC))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _is_acknowledged(payload: dict) -> bool:
+    """The latest firing was marked as heard (acknowledged at or after it fired)."""
+    fired, acked = payload.get("last_notified_at"), payload.get("acknowledged_at")
+    return bool(fired and acked and acked >= fired)
 
 
 async def family_timezone(circle_id: str, requested: Optional[str] = None) -> str:

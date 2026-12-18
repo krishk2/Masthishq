@@ -1,3 +1,5 @@
+import { localeOf, scriptLanguage } from '../i18n';
+
 /**
  * Browser Speech & Voice Service
  * Powers hands-free, low-latency voice interactions (Gemini-Live style)
@@ -22,9 +24,16 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 /**
  * Find the most natural-sounding English voice available on the client device
  */
-export function getBestNaturalVoice() {
+export function getBestNaturalVoice(lang = 'en') {
   const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
   if (!voices || voices.length === 0) return null;
+
+  // Hindi or Telugu: a voice of that language (Google/Microsoft first), or none,
+  // so the browser picks one for the utterance's lang rather than an English voice.
+  if (lang !== 'en') {
+    const own = voices.filter((v) => v.lang.toLowerCase().startsWith(lang));
+    return own.find((v) => /google|natural|online/i.test(v.name)) || own[0] || null;
+  }
 
   // Priority order for natural voices across browsers/OSs
   const preferred = [
@@ -84,7 +93,10 @@ export function speakWithBrowserTTS(text, options = {}) {
   }
 
   const utterance = new SpeechSynthesisUtterance(cleanText);
-  const voice = getBestNaturalVoice();
+  // The text's own script decides: English words get an English voice even in Telugu mode.
+  const lang = options.lang || scriptLanguage(cleanText) || 'en';
+  utterance.lang = localeOf(lang);
+  const voice = getBestNaturalVoice(lang);
   if (voice) {
     utterance.voice = voice;
   }

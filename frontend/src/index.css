@@ -3,7 +3,12 @@
 @tailwind utilities;
 
 :root {
-  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  /* The app's two fonts: change them here (and the Google Fonts link in index.html). */
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Nirmala UI', 'Noto Sans Devanagari', 'Noto Sans Telugu', sans-serif;
+  /* Height of the one top navbar. */
+  --nav-h: 64px;
+  font-family: var(--font-body);
   line-height: 1.5;
   font-weight: 400;
   color-scheme: dark;
@@ -28,6 +33,43 @@ html, body {
 #root {
   width: 100%;
   height: 100%;
+}
+
+@media (max-width: 959px) {
+  :root { --nav-h: 58px; }
+}
+
+h1, h2, h3 { font-family: var(--font-display); }
+
+/* Text size chosen in the chat header (utils/textSize.js): scales every rem. */
+html[data-text-size="large"] { font-size: 112.5%; }
+html[data-text-size="xlarge"] { font-size: 125%; }
+
+/* Hindi and Telugu letters need more room above and below than Latin ones. */
+:lang(hi), :lang(te) { line-height: 1.7; }
+
+/* A clear keyboard focus ring everywhere. */
+:focus-visible {
+  outline: 3px solid #fbbf24;
+  outline-offset: 2px;
+}
+
+/* Shared horizontal scroller: swipe on touch, scroll-snap, hidden scrollbar. */
+.snap-row {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+}
+.snap-row::-webkit-scrollbar { display: none; }
+.snap-row > * { scroll-snap-align: start; flex-shrink: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .snap-row { scroll-behavior: auto; }
 }
 
 /* Custom smooth dark scrollbar */

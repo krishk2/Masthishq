@@ -270,8 +270,8 @@ async def _set_circle_timezone(email, tz):
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
        b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
 
-REMINDER_KEYS = {"id", "text", "due_time", "due_at", "timezone", "repeat", "image_url", "status",
-                 "created_by", "created_at"}
+REMINDER_KEYS = {"id", "text", "due_time", "due_at", "timezone", "repeat", "image_url", "voice_url",
+                 "from_name", "status", "created_by", "created_at", "last_notified_at", "acknowledged"}
 
 
 def _image_path(url):
@@ -401,6 +401,78 @@ def test_reminder_api_crud_and_isolation():
                         os.remove(_image_path(url))
                     except OSError:
                         pass
+
+
+def test_voice_note_reminder_and_in_app_delivery(pushes):
+    created = []
+    with TestClient(test_app) as c:
+        ha, _ = _user(c, "caregiver")
+        hb, _ = _user(c, "patient")
+        try:
+            # Neither text nor voice note: refused. A voice note on its own is enough.
+            assert c.post(f"{API}/add", headers=ha, data={"due_time": "in 1 hour"}).status_code == 400
+            assert c.post(f"{API}/add", headers=ha, data={"due_time": "in 1 hour"},
+                          files={"voice": ("note.exe", b"MZ", "application/octet-stream")}).status_code == 400
+            assert c.post(f"{API}/add", headers=ha, data={"due_time": "in 1 hour"},
+                          files={"voice": ("note.webm", b"", "audio/webm")}).status_code == 400
+            r = c.post(f"{API}/add", headers=ha, data={"due_time": "in 1 hour"},
+                       files={"voice": ("note.webm", b"\x1aE\xdf\xa3voice", "audio/webm")})
+            assert r.status_code == 200, r.text
+            note = r.json()
+            created.append(note["voice_url"])
+            assert set(note) == REMINDER_KEYS
+            assert note["voice_url"].startswith("/static/uploads/reminders/") and note["voice_url"].endswith(".webm")
+            assert os.path.exists(_image_path(note["voice_url"]))
+            assert note["from_name"] and note["text"] == f"Voice message from {note['from_name']}"
+            assert note["last_notified_at"] is None and note["acknowledged"] is False
+
+            # Not fired yet: nothing to show in the patient's app.
+            assert c.get(f"{API}/active", headers=ha).json() == {"reminders": []}
+
+            # It fires: push says who it is from, and the app shows it until it is acknowledged.
+            circle = _scope_circle(c, ha)
+            due = parse_iso_utc(note["due_at"])
+            assert reminder_service.check_due_reminders(circle, now=due) == [note["id"]]
+            active = c.get(f"{API}/active", headers=ha).json()["reminders"]
+            assert [x["id"] for x in active] == [note["id"]] and active[0]["last_notified_at"]
+            assert c.get(f"{API}/active", headers=hb).json() == {"reminders": []}, "other circles see nothing"
+            assert c.post(f"{API}/{note['id']}/ack", headers=hb).status_code == 404
+            r = c.post(f"{API}/{note['id']}/ack", headers=ha)
+            assert r.status_code == 200 and r.json()["acknowledged"] is True
+            assert c.get(f"{API}/active", headers=ha).json() == {"reminders": []}
+
+            # Replacing the voice note deletes the old file; remove_voice clears it.
+            r = c.patch(f"{API}/{note['id']}", headers=ha,
+                        files={"voice": ("again.m4a", b"\x00\x00\x00 ftypM4A", "audio/mp4")})
+            assert r.status_code == 200 and r.json()["voice_url"].endswith(".m4a")
+            created.append(r.json()["voice_url"])
+            assert not os.path.exists(_image_path(note["voice_url"])), "replaced voice note is deleted"
+            r = c.patch(f"{API}/{note['id']}", headers=ha, data={"remove_voice": "true"})
+            assert r.status_code == 200 and r.json()["voice_url"] is None
+        finally:
+            for url in created:
+                if url:
+                    try:
+                        os.remove(_image_path(url))
+                    except OSError:
+                        pass
+
+
+def test_daily_reminder_shows_again_after_acknowledging(pushes):
+    circle = f"circle-{uuid.uuid4().hex}"
+    daily = reminder_service.add_reminder_with_image("Drink water", None, "every day at 11 am", circle, "u1", IST,
+                                                     now=NOW, from_name="Priya")
+    t = NOW + timedelta(hours=1)
+    reminder_service.check_due_reminders(circle, now=t)
+    assert [r["id"] for r in reminder_service.active_reminders(circle, now=t)] == [daily["id"]]
+    assert reminder_service.active_reminders(circle, now=t)[0]["from_name"] == "Priya"
+    reminder_service.acknowledge(circle, daily["id"], now=t + timedelta(minutes=1))
+    assert reminder_service.active_reminders(circle, now=t + timedelta(minutes=2)) == []
+    # Older than the window: no longer shown even if never acknowledged.
+    next_day = datetime(2026, 12, 13, 5, 30, tzinfo=UTC)
+    reminder_service.check_due_reminders(circle, now=next_day)
+    assert [r["id"] for r in reminder_service.active_reminders(circle, now=next_day)] == [daily["id"]]
+    assert reminder_service.active_reminders(circle, now=next_day + timedelta(hours=13)) == []
 
 
 def _scope_circle(c, headers):

@@ -1,3 +1,4 @@
+import asyncio
 import os
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2" # Suppress TF Info/Warnings
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
@@ -32,18 +33,27 @@ from app.services.memory_service import memory_service
 def warmup_services():
     """Warm up heavy AI models and scheduler in a background thread."""
     print("🔥 Warming up AI models in background...", flush=True)
-    try:
-        # Load Torch-based models first to avoid LLVM option collision with TensorFlow/Keras
-        semantic_memory.load_model()
-        nlp_router.load_model()
-        reminder_service.load_model()
-        face_service.load_models()
-        memory_service.load_model()
-        reminder_service.ensure_vapid_keys()
-        reminder_service.start_scheduler()
-        print("✅ AI Models Ready", flush=True)
-    except Exception as e:
-        print(f"❌ Warmup Failed: {e}", flush=True)
+    # Each step is separate: one model failing to load must not stop the others,
+    # and above all must not stop the reminder scheduler (reminders would then
+    # silently never fire). Torch-based models load before TensorFlow/Keras to
+    # avoid the LLVM option collision.
+    steps = [
+        ("semantic memory", semantic_memory.load_model),
+        ("intent router", nlp_router.load_model),
+        ("reminder store", reminder_service.load_model),
+        ("push keys", reminder_service.ensure_vapid_keys),
+        ("reminder scheduler", reminder_service.start_scheduler),
+        ("face recognition", face_service.load_models),
+        ("memory service", memory_service.load_model),
+    ]
+    failed = []
+    for label, step in steps:
+        try:
+            step()
+        except Exception as e:
+            failed.append(label)
+            print(f"❌ Warmup: {label} failed: {e}", flush=True)
+    print("✅ AI Models Ready" if not failed else f"⚠️ Warmup finished; failed: {', '.join(failed)}", flush=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -58,6 +68,13 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 print(f"⚠️ Could not prepare demo accounts: {e}", flush=True)
 
+    # Sample families ("Try it with a sample family") are deleted after 24 hours.
+    cleanup = None
+    from app.db.mongodb import get_mongodb_client as _mongo
+    if _mongo():
+        from app.services.sample_family import run_sample_cleanup_forever
+        cleanup = asyncio.create_task(run_sample_cleanup_forever())
+
     # 2. Startup: Background warmup for AI models
     thread = threading.Thread(target=warmup_services, daemon=True)
     thread.start()
@@ -65,6 +82,8 @@ async def lifespan(app: FastAPI):
     yield
     
     # 3. Shutdown: Cleanly close DB connections
+    if cleanup:
+        cleanup.cancel()
     await close_db()
 
 # Application Factory / Instance

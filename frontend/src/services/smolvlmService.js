@@ -10,7 +10,11 @@ import {
   getFlorence2Status,
   subscribeFlorence2,
   checkWebGPUAdapter as checkAdapter,
+  warmUpVisionWhenIdle,
+  willDescribeOnDevice,
 } from './florenceService';
+
+export { warmUpVisionWhenIdle, willDescribeOnDevice };
 
 // Forwarding and aliasing for seamless backwards compatibility
 export const checkWebGPUAdapter = checkAdapter;

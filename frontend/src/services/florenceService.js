@@ -1,27 +1,39 @@
 /**
- * Microsoft Florence-2-base-ft On-Device Vision Engine
- * High-fidelity, dense scene understanding, detailed captioning,
- * in-camera OCR, and visual grounding running client-side on WebGPU via Transformers.js.
+ * Scene description ("What is in front of me?") and reading text from photos.
+ *
+ * Cloud first, on-device when ready:
+ *  - A question is answered straight away by the backend's cloud vision.
+ *  - On a capable device (WebGPU, enough memory, not on a slow or data-saving
+ *    connection) Florence-2 downloads in a background worker while the camera
+ *    is in use. From then on photos are described on the device itself, which
+ *    is quicker and keeps them private. The model stays in the browser cache,
+ *    so the next visit loads it in seconds.
+ *  - Nobody waits for the model to download, and the page never freezes,
+ *    because Florence-2 runs in florence.worker.js, off the main thread.
  */
 import memoryService from './memoryService';
 
-let pipelineInstance = null;
-let isInitializing = false;
-let initPromise = null;
+const MODEL_ID = 'onnx-community/Florence-2-base-ft';
+
+let worker = null;
 let currentStatus = 'unloaded'; // 'unloaded' | 'loading' | 'ready' | 'error'
 let downloadProgress = 0;
 let lastError = null;
-let activeDevice = 'webgpu';
-
+let activeDevice = null; // 'webgpu' | 'wasm' once loading starts
+let readyWaiters = [];
+let nextRequestId = 1;
+const pending = new Map();
 const listeners = new Set();
 
+const snapshot = () => ({
+  status: currentStatus,
+  progress: downloadProgress,
+  error: lastError,
+  device: activeDevice,
+});
+
 function notifyListeners() {
-  const state = {
-    status: currentStatus,
-    progress: downloadProgress,
-    error: lastError,
-    device: activeDevice,
-  };
+  const state = snapshot();
   listeners.forEach((fn) => {
     try {
       fn(state);
@@ -33,22 +45,58 @@ function notifyListeners() {
 
 export function subscribeFlorence2(fn) {
   listeners.add(fn);
-  fn({
-    status: currentStatus,
-    progress: downloadProgress,
-    error: lastError,
-    device: activeDevice,
-  });
+  fn(snapshot());
   return () => listeners.delete(fn);
 }
 
 export function getFlorence2Status() {
-  return {
-    status: currentStatus,
-    progress: downloadProgress,
-    error: lastError,
-    device: activeDevice,
-  };
+  return snapshot();
+}
+
+function settleReadyWaiters(error) {
+  const waiters = readyWaiters;
+  readyWaiters = [];
+  waiters.forEach(({ resolve, reject }) => (error ? reject(error) : resolve()));
+}
+
+function onWorkerMessage(event) {
+  const msg = event.data || {};
+  if (msg.type === 'status') {
+    currentStatus = msg.status;
+    downloadProgress = msg.progress ?? downloadProgress;
+    activeDevice = msg.device || activeDevice;
+    lastError = msg.error || null;
+    notifyListeners();
+    if (msg.status === 'ready') settleReadyWaiters();
+    if (msg.status === 'error') settleReadyWaiters(new Error(lastError));
+  } else if (msg.type === 'result' || msg.type === 'failed') {
+    const request = pending.get(msg.id);
+    if (!request) return;
+    pending.delete(msg.id);
+    if (msg.type === 'result') request.resolve(msg);
+    else request.reject(new Error(msg.error));
+  }
+}
+
+function onWorkerCrash(event) {
+  console.error('[Florence-2] Worker stopped:', event.message || event);
+  currentStatus = 'error';
+  lastError = event.message || 'The on-device vision worker stopped';
+  notifyListeners();
+  settleReadyWaiters(new Error(lastError));
+  pending.forEach((request) => request.reject(new Error(lastError)));
+  pending.clear();
+  worker?.terminate();
+  worker = null;
+}
+
+function getWorker() {
+  if (!worker) {
+    worker = new Worker(new URL('./florence.worker.js', import.meta.url), { type: 'module' });
+    worker.addEventListener('message', onWorkerMessage);
+    worker.addEventListener('error', onWorkerCrash);
+  }
+  return worker;
 }
 
 /**
@@ -67,103 +115,70 @@ export async function checkWebGPUAdapter() {
   }
 }
 
+let suitablePromise = null;
 /**
- * Initialize Microsoft Florence-2-base-ft with WebGPU hardware acceleration
+ * Is this device a good fit for on-device vision? Without WebGPU, Florence-2
+ * takes many seconds per photo, so the cloud is the better choice there.
  */
-export async function initFlorence2({ devicePreference = 'webgpu' } = {}) {
-  if (pipelineInstance) {
-    return pipelineInstance;
+export function onDeviceVisionSuitable() {
+  if (!suitablePromise) {
+    suitablePromise = (async () => {
+      if (typeof navigator === 'undefined') return false;
+      const conn = navigator.connection;
+      if (conn?.saveData) return false;
+      if (conn?.effectiveType && /(^|-)2g|3g/.test(conn.effectiveType)) return false;
+      if (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory < 4) return false;
+      return checkWebGPUAdapter();
+    })();
   }
-  if (isInitializing && initPromise) {
-    return initPromise;
+  return suitablePromise;
+}
+
+/** Has this browser already downloaded the model (so loading it is quick)? */
+export async function isFlorenceCached() {
+  try {
+    if (typeof caches === 'undefined') return false;
+    const cache = await caches.open('transformers-cache');
+    const keys = await cache.keys();
+    return keys.some((req) => req.url.includes(MODEL_ID) && req.url.includes('vision_encoder'));
+  } catch {
+    return false;
   }
+}
 
-  isInitializing = true;
-  currentStatus = 'loading';
-  downloadProgress = 0;
-  lastError = null;
-  notifyListeners();
+/**
+ * Start loading Florence-2 in the background worker. Resolves once it is ready.
+ */
+export function initFlorence2({ devicePreference = 'webgpu' } = {}) {
+  if (currentStatus === 'ready') return Promise.resolve(snapshot());
+  const ready = new Promise((resolve, reject) => readyWaiters.push({ resolve, reject }));
+  if (currentStatus !== 'loading') {
+    currentStatus = 'loading';
+    downloadProgress = 0;
+    lastError = null;
+    notifyListeners();
+    getWorker().postMessage({ type: 'init', device: devicePreference });
+  }
+  return ready.then(snapshot);
+}
 
-  initPromise = (async () => {
-    try {
-      const { Florence2ForConditionalGeneration, AutoProcessor, env } = await import(
-        '@huggingface/transformers'
-      );
+const idle = (fn) =>
+  typeof window !== 'undefined' && 'requestIdleCallback' in window
+    ? window.requestIdleCallback(fn, { timeout: 5000 })
+    : setTimeout(fn, 2000);
 
-      env.allowLocalModels = false;
-      env.useBrowserCache = true;
-
-      const hasAdapter = await checkWebGPUAdapter();
-      let selectedDevice = devicePreference === 'webgpu' && hasAdapter ? 'webgpu' : 'cpu';
-      activeDevice = selectedDevice;
-      notifyListeners();
-
-      const progressCallback = (info) => {
-        if (info && info.status === 'progress' && info.total) {
-          const pct = Math.min(100, Math.round((info.loaded / info.total) * 100));
-          downloadProgress = pct;
-          notifyListeners();
-        }
-      };
-
-      console.log(`[Florence-2] Loading onnx-community/Florence-2-base-ft on ${selectedDevice}...`);
-
-      const processor = await AutoProcessor.from_pretrained('onnx-community/Florence-2-base-ft');
-
-      let model;
-      const modelOptions = {
-        device: selectedDevice,
-        dtype: {
-          embed_tokens: 'q4',
-          vision_encoder: 'q4',
-          encoder_model: 'q4',
-          decoder_model_merged: 'q4',
-        },
-        progress_callback: progressCallback,
-      };
-
-      try {
-        model = await Florence2ForConditionalGeneration.from_pretrained(
-          'onnx-community/Florence-2-base-ft',
-          modelOptions
-        );
-      } catch (gpuErr) {
-        if (selectedDevice === 'webgpu') {
-          console.warn('[Florence-2] WebGPU failed, falling back to CPU (WASM)...', gpuErr);
-          selectedDevice = 'cpu';
-          activeDevice = 'cpu';
-          notifyListeners();
-          model = await Florence2ForConditionalGeneration.from_pretrained(
-            'onnx-community/Florence-2-base-ft',
-            {
-              ...modelOptions,
-              device: 'cpu',
-            }
-          );
-        } else {
-          throw gpuErr;
-        }
-      }
-
-      pipelineInstance = { processor, model };
-      currentStatus = 'ready';
-      downloadProgress = 100;
-      lastError = null;
-      notifyListeners();
-      console.log(`[Florence-2] Successfully loaded on ${selectedDevice}!`);
-      return pipelineInstance;
-    } catch (err) {
-      console.error('[Florence-2] Initialization error:', err);
-      currentStatus = 'error';
-      lastError = err.message || 'Florence-2 load failed';
-      notifyListeners();
-      throw err;
-    } finally {
-      isInitializing = false;
-    }
-  })();
-
-  return initPromise;
+/**
+ * Get on-device vision ready without getting in the way: only on a suitable
+ * device, only when the browser is idle. With onlyIfCached, only when the model
+ * is already downloaded (then it costs a few seconds and no data).
+ */
+export async function warmUpVisionWhenIdle({ onlyIfCached = false } = {}) {
+  if (currentStatus === 'ready' || currentStatus === 'loading') return;
+  if (!(await onDeviceVisionSuitable())) return;
+  if (onlyIfCached && !(await isFlorenceCached())) return;
+  idle(() => {
+    initFlorence2().catch((err) => console.info('[Florence-2] On-device vision unavailable:', err.message));
+  });
 }
 
 /**
@@ -195,80 +210,51 @@ function selectFlorenceTask(prompt) {
   return '<MORE_DETAILED_CAPTION>';
 }
 
+async function toBlob(imageSource) {
+  if (typeof Blob !== 'undefined' && imageSource instanceof Blob) return imageSource;
+  if (typeof HTMLCanvasElement !== 'undefined' && imageSource instanceof HTMLCanvasElement) {
+    const blob = await new Promise((resolve) => imageSource.toBlob(resolve, 'image/jpeg', 0.9));
+    if (blob) return blob;
+  }
+  if (typeof imageSource === 'string') {
+    return (await fetch(imageSource)).blob();
+  }
+  throw new Error('Unsupported imageSource type for Florence-2');
+}
+
 /**
- * Describe scene or read text using Microsoft Florence-2-base-ft
+ * Describe scene or read text using Florence-2 (on this device, in the worker).
+ * Waits for the model if it is still loading: callers that must answer quickly
+ * should use describeSceneHybrid instead.
  * @param {HTMLCanvasElement|Blob|string} imageSource - Canvas, Blob, or Data URL
  * @param {string} prompt - User question or instruction
  * @param {Array} detectedObjects - Real-time detected objects from browser detector
  */
 export async function describeSceneWithFlorence2(imageSource, prompt = null, detectedObjects = []) {
-  const instance = await initFlorence2();
-  const { RawImage } = await import('@huggingface/transformers');
-
-  let rawImg = null;
-  if (typeof HTMLCanvasElement !== 'undefined' && imageSource instanceof HTMLCanvasElement) {
-    rawImg = await RawImage.fromCanvas(imageSource);
-  } else if (typeof Blob !== 'undefined' && imageSource instanceof Blob) {
-    rawImg = await RawImage.fromBlob(imageSource);
-  } else if (typeof imageSource === 'string') {
-    rawImg = await RawImage.fromURL(imageSource);
-  } else {
-    throw new Error('Unsupported imageSource type for Florence-2');
-  }
-
-  // Resize high-res captures to max 512x512 for optimal inference speed
-  if (rawImg && (rawImg.width > 512 || rawImg.height > 512)) {
-    const maxDim = 512;
-    const aspect = rawImg.width / rawImg.height;
-    let targetW, targetH;
-    if (aspect >= 1) {
-      targetW = maxDim;
-      targetH = Math.max(64, Math.round(maxDim / aspect));
-    } else {
-      targetH = maxDim;
-      targetW = Math.max(64, Math.round(maxDim * aspect));
-    }
-    rawImg = await rawImg.resize(targetW, targetH);
-  }
-
+  await initFlorence2();
+  const image = await toBlob(imageSource);
   const task = selectFlorenceTask(prompt);
-  console.log(`[Florence-2] Executing task "${task}" for query: "${prompt || 'default'}"...`);
-
-  const { processor, model } = instance;
-  // Note: In Florence2Processor, image is first argument, task is second argument
-  const inputs = await processor(rawImg, task);
-  const outputs = await model.generate({
-    ...inputs,
-    max_new_tokens: task === '<MORE_DETAILED_CAPTION>' ? 120 : 60,
-    do_sample: false,
+  const id = nextRequestId++;
+  const result = await new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    getWorker().postMessage({
+      type: 'describe',
+      id,
+      image,
+      task,
+      maxNewTokens: task === '<MORE_DETAILED_CAPTION>' ? 120 : 60,
+    });
   });
 
-  const generatedText = processor.batch_decode(outputs, { skip_special_tokens: false })[0];
-  const parsed = processor.post_process_generation(generatedText, task, rawImg.size);
-
-  let rawOutput = parsed[task] || '';
-
-  // Format OCR output cleanly
-  if (task === '<OCR>') {
-    const trimmed = rawOutput.trim();
-    if (trimmed) {
-      rawOutput = `I can read the following text on the item: "${trimmed}"`;
-    } else {
-      // If OCR found no text, fallback to detailed caption
-      console.log('[Florence-2] No text found via OCR, generating detailed caption...');
-      const fallbackInputs = await processor(rawImg, '<DETAILED_CAPTION>');
-      const fallbackOutputs = await model.generate({ ...fallbackInputs, max_new_tokens: 60 });
-      const fallbackText = processor.batch_decode(fallbackOutputs, { skip_special_tokens: false })[0];
-      const fallbackParsed = processor.post_process_generation(fallbackText, '<DETAILED_CAPTION>', rawImg.size);
-      rawOutput = fallbackParsed['<DETAILED_CAPTION>'] || 'I see the item clearly, but there is no readable text printed on it.';
-    }
+  let rawOutput = result.text;
+  if (task === '<OCR>' && !result.usedFallback) {
+    rawOutput = `I can read the following text on the item: "${result.text}"`;
+  } else if (task === '<OCR>' && !rawOutput) {
+    rawOutput = 'I see the item clearly, but there is no readable text printed on it.';
   }
 
-  // Clean and ground text
-  const cleanText = formatFlorenceOutput(rawOutput, detectedObjects);
-
   return {
-    text: cleanText,
+    text: formatFlorenceOutput(rawOutput, detectedObjects),
     device: activeDevice,
     source: 'browser-florence2',
     task,
@@ -287,7 +273,7 @@ function formatFlorenceOutput(text, detectedObjects = []) {
   // Ensure capitalized sentence
   if (cleaned.length > 0) {
     cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-    if (!/[.!?]$/.test(cleaned)) {
+    if (!/[.!?"]$/.test(cleaned)) {
       cleaned += '.';
     }
   }
@@ -305,10 +291,15 @@ function formatFlorenceOutput(text, detectedObjects = []) {
   return cleaned || 'I see the objects and room in front of you clearly.';
 }
 
+/** Will the next description run on this device (true) or in the cloud (false)? */
+export function willDescribeOnDevice() {
+  return currentStatus === 'ready';
+}
+
 /**
- * Resilient Hybrid Vision Pipeline
- * Tries on-device Florence-2 on WebGPU first.
- * If local vision fails or is bypassed, falls back to backend Groq vision.
+ * Describe what the camera sees, as fast as possible:
+ * on this device if Florence-2 is already loaded, otherwise in the cloud right
+ * away (and Florence-2 starts getting ready in the background for next time).
  */
 export async function describeSceneHybrid({
   imageSource,
@@ -317,22 +308,24 @@ export async function describeSceneHybrid({
   detectedObjects = [],
   forceCloud = false,
 }) {
-  if (!forceCloud) {
+  if (!forceCloud && currentStatus === 'ready') {
     try {
-      console.log('[Florence-2] Running in-browser WebGPU scene description...');
       const result = await describeSceneWithFlorence2(imageSource, prompt, detectedObjects);
       if (result && result.text) {
         return result;
       }
     } catch (localErr) {
-      console.warn('[Florence-2] Local WebGPU inference failed, falling back to backend:', localErr);
+      console.warn('[Florence-2] On-device description failed, using the cloud:', localErr);
     }
+  } else if (!forceCloud) {
+    warmUpVisionWhenIdle();
   }
 
-  // Backend Fallback via Groq
+  // Cloud vision through the backend
   try {
+    const blob = imageBlob || (imageSource instanceof Blob ? imageSource : await toBlob(imageSource));
     const fallbackRes = await memoryService.describeScene({
-      imageBlob: imageBlob || (imageSource instanceof Blob ? imageSource : null),
+      imageBlob: blob,
       prompt,
       detectedObjects,
     });

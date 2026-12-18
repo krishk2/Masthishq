@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 from app.core.config import settings
 from app.db.qdrant import get_qdrant_client, init_qdrant_collections, circle_filter, require_circle, CIRCLE_KEY
+from app.services import text_match
 
 class MemoryService:
     def __init__(self):
@@ -207,6 +208,8 @@ class MemoryService:
             raw_query = clean_text(text_query)
             core_words = [w for w in raw_query.split() if w not in STOP_WORDS]
             core_query = ' '.join(core_words) if core_words else raw_query
+            # Sound keys match a name across scripts: "प्रिया कौन है?" finds Priya.
+            query_keys = {text_match.sound_key(w) for w in text_match.content_words(text_query)}
 
             scored_candidates = []
 
@@ -218,16 +221,21 @@ class MemoryService:
                 clean_relation = clean_text(p.payload.get("relation") or "")
                 clean_notes = clean_text(p.payload.get("notes") or "")
 
-                if not clean_name:
+                name_keys = [k for k in map(text_match.sound_key, text_match.words(raw_name)) if len(k) >= 3]
+                if not clean_name and not name_keys:
                     continue
 
                 score = 0.0
+                if name_keys and any(k in query_keys for k in name_keys):
+                    score = 2.5
 
                 # 1. Exact match on clean name
-                if core_query == clean_name or raw_query == clean_name:
+                if clean_name and (core_query == clean_name or raw_query == clean_name):
                     score = 3.0
+                elif score:
+                    pass
                 # 2. Substring match
-                elif len(core_query) >= 3 and (core_query in clean_name or clean_name in core_query):
+                elif clean_name and len(core_query) >= 3 and (core_query in clean_name or clean_name in core_query):
                     score = 2.5
                 else:
                     # 3. Overall sequence similarity
@@ -253,9 +261,9 @@ class MemoryService:
                             score = calc_score
 
                 # Bonus for relation or notes match
-                if clean_relation and (core_query in clean_relation or clean_relation in core_query):
+                if core_query and clean_relation and (core_query in clean_relation or clean_relation in core_query):
                     score += 0.5
-                if clean_notes and core_query in clean_notes:
+                if core_query and clean_notes and core_query in clean_notes:
                     score += 0.3
 
                 if score >= 1.3:

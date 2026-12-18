@@ -19,6 +19,38 @@ export const isPushSupported = () => {
     return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 };
 
+// Fired whenever this device's alerts are turned on or off, so every bell and prompt agrees.
+export const PUSH_CHANGED_EVENT = 'masthishq:push-changed';
+const announcePushChange = () => window.dispatchEvent(new Event(PUSH_CHANGED_EVENT));
+
+const isIOS = () =>
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isInstalledApp = () =>
+    window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+
+/**
+ * Why alerts can't be turned on here, or null if they can:
+ *  'insecure'    page opened over plain http on an address other than localhost
+ *  'ios-install' iPhone/iPad: alerts only work once the app is added to the Home Screen
+ *  'unsupported' this browser has no web push
+ *  'denied'      the person (or the browser) blocked notifications for this site
+ */
+export const getPushBlocker = () => {
+    if (!window.isSecureContext) return 'insecure';
+    if (isIOS() && !isInstalledApp()) return 'ios-install';
+    if (!isPushSupported()) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    return null;
+};
+
+export const PUSH_BLOCKER_MESSAGES = {
+    insecure: `Alerts need a secure address. This page is open at ${typeof location !== 'undefined' ? location.host : 'this address'} over plain http, so the browser won't show notifications. On this computer open it at localhost; on a phone use the https address.`,
+    'ios-install': 'On iPhone and iPad, first add Masthishq to your Home Screen (tap Share, then "Add to Home Screen"), open it from there, then turn on alerts.',
+    unsupported: "This browser can't show reminder alerts. Try Chrome, Edge or Firefox; reminders still pop up while Masthishq is open.",
+    denied: 'Notifications are blocked for this site. Click the icon to the left of the web address, set Notifications to Allow, then reload the page.',
+};
+
 export const checkPushStatus = async () => {
     if (!isPushSupported()) return false;
     if (Notification.permission !== 'granted') return false;
@@ -33,19 +65,11 @@ export const checkPushStatus = async () => {
 };
 
 export const subscribeToPush = async () => {
-    if (!isPushSupported()) {
-        console.warn("Push notifications or Service Workers not supported in this browser.");
-        alert("Push notifications are not supported in this browser.");
-        return false;
-    }
+    // Callers explain the reason to the person (see getPushBlocker).
+    if (getPushBlocker()) return false;
 
     try {
-        // 1. Check & Request Permission
-        if (Notification.permission === 'denied') {
-            alert("Notification permission is blocked. Please enable notifications in your browser site settings.");
-            return false;
-        }
-
+        // 1. Ask for permission (must run straight from a click)
         const permission = await Notification.requestPermission();
         if (permission !== 'granted') {
             console.warn("Notification permission not granted:", permission);
@@ -84,7 +108,7 @@ export const subscribeToPush = async () => {
         const subData = subscription.toJSON ? subscription.toJSON() : JSON.parse(JSON.stringify(subscription));
         await reminderService.subscribe(subData);
         console.log("✅ Push successfully subscribed and saved to backend!", subData);
-
+        announcePushChange();
         return true;
     } catch (error) {
         console.error("Push Subscription Error:", error);
@@ -109,6 +133,7 @@ export const resubscribeIfGranted = async () => {
             });
         }
         await reminderService.subscribe(sub.toJSON());
+        announcePushChange();
         return true;
     } catch (error) {
         console.warn("Push re-subscribe note:", error);
@@ -128,6 +153,7 @@ export const unsubscribeFromPush = async () => {
             await reminderService.unsubscribe(sub.endpoint);
         } finally {
             await sub.unsubscribe();
+            announcePushChange();
         }
     } catch (error) {
         console.warn("Push unsubscribe note:", error);

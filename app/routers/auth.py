@@ -5,8 +5,8 @@ from app.models.user import User
 from app.models.care_circle import CareCircle
 from app.core.config import settings
 from app.schemas.auth import (
-    UserCreate, UserUpdate, Token, UserPublic, CircleInfo, CircleMember, CircleJoin,
-    GoogleLogin, AuthConfig
+    UserCreate, UserUpdate, LanguageUpdate, Token, UserPublic, CircleInfo, CircleMember, CircleJoin,
+    GoogleLogin, AuthConfig, SampleStart
 )
 from app.services.google_auth import verify_google_id_token, GoogleTokenError
 from app.services.auth_service import (
@@ -127,8 +127,38 @@ def _token_response(user: User, is_new: bool = False) -> Token:
         name=user.full_name,
         onboarding_completed=bool(user.onboarding_completed),
         preferred_name=preferred,
+        language=getattr(user, "language", None) or "en",
         is_new=is_new,
     )
+
+
+def _client_address(request: Request) -> str:
+    """The visitor's address (behind the Hugging Face proxy: first X-Forwarded-For entry)."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+
+
+@router.post("/auth/sample")
+async def start_sample_family(request: Request, body: SampleStart = None):
+    """
+    A private sample family for trying the app without adding one's own: a new care
+    circle with a patient (Asha) and a caregiver (Priya), ready-filled, deleted after
+    24 hours. Returns a sign-in for each, so the visitor can switch views.
+    """
+    _require_db()
+    from app.services.sample_family import SampleLimitError, create_sample_family
+    try:
+        family = await create_sample_family(_client_address(request), (body.timezone if body else None))
+    except SampleLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except Exception as e:
+        print(f"Sample family could not be created: {e}", flush=True)
+        raise HTTPException(status_code=503, detail="The sample family couldn't be prepared right now. Please try again in a minute.")
+    return {
+        "patient": _token_response(family["patient"]),
+        "caregiver": _token_response(family["caregiver"]),
+        "expires_at": family["expires_at"].astimezone().isoformat(),
+    }
 
 
 @router.get("/auth/config", response_model=AuthConfig)
@@ -192,6 +222,14 @@ async def read_users_me(current_user: User = Depends(get_current_user)):
     return UserPublic.from_user(current_user)
 
 
+@router.put("/auth/language", response_model=UserPublic)
+async def update_language(body: LanguageUpdate, current_user: User = Depends(get_current_user)):
+    """Set the language of replies, voice and screens: en, hi or te."""
+    current_user.language = body.language
+    await current_user.save()
+    return UserPublic.from_user(current_user)
+
+
 @router.put("/auth/profile", response_model=UserPublic)
 async def update_profile(profile_in: UserUpdate, current_user: User = Depends(get_current_user)):
     """Update profile and onboarding status for current user."""
@@ -207,6 +245,8 @@ async def update_profile(profile_in: UserUpdate, current_user: User = Depends(ge
         current_user.notes = profile_in.notes
     if profile_in.onboarding_completed is not None:
         current_user.onboarding_completed = profile_in.onboarding_completed
+    if profile_in.language is not None:
+        current_user.language = profile_in.language
 
     await current_user.save()
 

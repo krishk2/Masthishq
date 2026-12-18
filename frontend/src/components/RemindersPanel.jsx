@@ -13,6 +13,7 @@ import {
     CheckCircle,
 } from 'lucide-react';
 import { reminderService } from '../services/reminderService';
+import { VoiceNoteRecorder } from './VoiceNote';
 import {
     browserTimezone,
     defaultNextSlot,
@@ -93,6 +94,9 @@ const ReminderForm = ({ reminder = null, onSubmit, onDiscard }) => {
     const [removeImage, setRemoveImage] = useState(false);
     const [photoError, setPhotoError] = useState('');
 
+    const [voiceBlob, setVoiceBlob] = useState(null);
+    const [removeVoice, setRemoveVoice] = useState(false);
+
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
 
@@ -132,8 +136,9 @@ const ReminderForm = ({ reminder = null, onSubmit, onDiscard }) => {
         setError('');
 
         const trimmed = text.trim();
-        if (!trimmed) {
-            setError('Please write what the reminder should say.');
+        const hasVoice = Boolean(voiceBlob) || (isEdit && reminder.voice_url && !removeVoice);
+        if (!trimmed && !hasVoice) {
+            setError('Please write what the reminder should say, or record a voice note.');
             textRef.current?.focus();
             return;
         }
@@ -167,11 +172,14 @@ const ReminderForm = ({ reminder = null, onSubmit, onDiscard }) => {
             dueTime: due ? toIsoWithOffset(due) : null,
             imageFile,
             removeImage: isEdit && removeImage,
+            voiceBlob,
+            removeVoice: isEdit && removeVoice && !voiceBlob,
         };
 
         if (isEdit) {
             const nothingChanged = trimmed === initial.text && !values.dueTime
-                && repeat === initial.repeat && !imageFile && !values.removeImage;
+                && repeat === initial.repeat && !imageFile && !values.removeImage
+                && !voiceBlob && !values.removeVoice;
             if (nothingChanged) {
                 onDiscard?.();
                 return;
@@ -209,11 +217,27 @@ const ReminderForm = ({ reminder = null, onSubmit, onDiscard }) => {
                     onChange={(e) => setText(e.target.value)}
                     maxLength={MAX_TEXT}
                     rows={2}
-                    required
                     aria-describedby={`${uid}-text-hint`}
                     placeholder="e.g. Take your evening tablets with a glass of water"
                 />
-                <p id={`${uid}-text-hint`} className="rm-hint">Short and clear works best.</p>
+                <p id={`${uid}-text-hint`} className="rm-hint">Write it, record it in your own voice below, or both. A familiar voice is easier to follow.</p>
+            </div>
+
+            <div className="rm-field">
+                <VoiceNoteRecorder
+                    label="Voice note (optional)"
+                    hint="It plays on their screen when the reminder goes off."
+                    value={voiceBlob}
+                    existingUrl={isEdit && reminder.voice_url && !removeVoice ? reminderService.resolveImageUrl(reminder.voice_url) : null}
+                    onChange={(blob) => { setVoiceBlob(blob); if (blob) setRemoveVoice(false); }}
+                    onRemoveExisting={() => setRemoveVoice(true)}
+                />
+                {isEdit && removeVoice && !voiceBlob && (
+                    <p className="rm-photo-note">
+                        The voice note will be removed when you press Save.{' '}
+                        <button type="button" className="rm-link-btn" onClick={() => setRemoveVoice(false)}>Keep it</button>
+                    </p>
+                )}
             </div>
 
             <fieldset className="rm-field rm-fieldset">
@@ -435,6 +459,16 @@ const ReminderCard = ({ reminder, now, onSave, onCancelReminder }) => {
                 {photoUrl && <ReminderThumb url={photoUrl} text={reminder.text} />}
                 <div className="rm-card-body">
                     <p className="rm-card-text" id={headingId}>{reminder.text}</p>
+                    {reminder.voice_url && (
+                        <audio
+                            className="rm-card-audio"
+                            controls
+                            preload="none"
+                            src={reminderService.resolveImageUrl(reminder.voice_url)}
+                            aria-label={`Voice note for “${reminder.text}”`}
+                        />
+                    )}
+                    {reminder.from_name && <p className="rm-card-from">From {reminder.from_name}</p>}
                     <div className="rm-card-meta">
                         <p className="rm-card-when">
                             {reminder.repeat === 'daily'
@@ -443,6 +477,7 @@ const ReminderCard = ({ reminder, now, onSave, onCancelReminder }) => {
                             <time dateTime={dueDateTimeAttr(reminder)}>{describeDue(reminder, now)}</time>
                         </p>
                         <span className={`rm-badge ${status.cls}`}>{status.label}</span>
+                        {reminder.acknowledged && <span className="rm-badge heard">Heard ✓</span>}
                     </div>
                     {reminder.timezone && reminder.timezone !== tz && (
                         <p className="rm-hint">Shown in your time. It was set in {reminder.timezone} time.</p>
@@ -705,7 +740,11 @@ const RemindersPanel = () => {
                 .rm-panel { max-width: 760px; margin: 0 auto; padding: 20px; color: #f8fafc; font-size: 1.1rem; line-height: 1.5; }
                 .rm-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 18px; }
                 .rm-head-icon { color: #fbbf77; flex-shrink: 0; margin-top: 6px; }
-                .rm-title { font-family: 'Fraunces', Georgia, 'Times New Roman', serif; font-weight: 500; font-size: 2.2rem; margin: 0 0 6px; line-height: 1.15; }
+                .rm-badge.heard { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(16,185,129,0.45); }
+                .rm-card-audio { width: 100%; max-width: 360px; height: 40px; margin: 6px 0 2px; }
+                .rm-card-from { margin: 2px 0 0; color: #c4b5fd; font-size: .95rem; font-weight: 600; }
+                .rm-link-btn { background: none; border: 0; padding: 0; color: #c4b5fd; text-decoration: underline; cursor: pointer; font: inherit; }
+                .rm-title { font-family: var(--font-display); font-weight: 500; font-size: 2.2rem; margin: 0 0 6px; line-height: 1.15; }
                 .rm-head p { margin: 0; color: #cbd5e1; font-size: 1.05rem; }
 
                 .rm-section { margin-bottom: 28px; }

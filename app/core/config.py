@@ -14,7 +14,30 @@ class Settings(BaseSettings):
     
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "openai/gpt-oss-20b"
-    
+    # Speech to text (app/services/stt_service.py); falls back to whisper-large-v3
+    GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
+
+    # Google Gemini (aistudio.google.com): reads labels and compares items for
+    # "is this my afternoon tablet?" (app/services/item_check.py).
+    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_VISION_MODEL: str = "gemini-flash-latest"
+
+    # Face matching (cosine similarity of FaceNet embeddings, YuNet + alignment).
+    # Measured on LFW (500 same-person pairs, ~1.2 million different-person pairs):
+    #   0.65: recognises 86.6% of genuine pairs, names a stranger 0.010% per comparison
+    #   0.55: recognises 96.6%, names a stranger 0.095% per comparison
+    # The old threshold (0.40) named a stranger 1.2% per comparison, so about 12% of
+    # the time with 10 people enrolled. At or above SURE the app says "This is X";
+    # between MAYBE and SURE it says "I think this might be X, but I'm not completely sure".
+    FACE_MATCH_SURE: float = 0.65
+    FACE_MATCH_MAYBE: float = 0.55
+
+    # Sentence embeddings for memory search and reminders (app/services/text_embedder.py).
+    # multilingual-e5-small matches Hindi and Telugu questions to English facts; with
+    # the keyword search it answered 41 of 41 test questions in the three languages.
+    # Stored vectors are re-encoded automatically when this changes.
+    TEXT_EMBED_MODEL: str = "intfloat/multilingual-e5-small"
+
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: Optional[str] = None
@@ -40,7 +63,7 @@ class Settings(BaseSettings):
     # Validators to strip accidental whitespace/newlines
     from pydantic import field_validator
 
-    @field_validator("QDRANT_API_KEY", "GROQ_API_KEY", "QDRANT_URL", "GOOGLE_CLIENT_ID", "SECRET_KEY", mode="before")
+    @field_validator("QDRANT_API_KEY", "GROQ_API_KEY", "QDRANT_URL", "GOOGLE_CLIENT_ID", "SECRET_KEY", "GEMINI_API_KEY", mode="before")
     @classmethod
     def strip_whitespace(cls, v: Optional[str]) -> Optional[str]:
         if v and isinstance(v, str):

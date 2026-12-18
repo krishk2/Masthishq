@@ -10,7 +10,7 @@ from PIL import Image
 from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Form, Depends
 from fastapi.concurrency import run_in_threadpool
 
-from app.services.face_service import face_service
+from app.services.face_service import EMBED_VERSION, face_service, match_band
 from app.services.object_service import detector as object_service
 from app.services.memory_service import memory_service
 from app.services.avatar_service import avatar_service
@@ -52,51 +52,135 @@ def encode_image_base64(image_path: str) -> Optional[str]:
         print(f"Error encoding image: {e}", flush=True)
         return None
 
+NO_FACE_MESSAGE = ("I couldn't find a face in this photo. Please choose one where the face "
+                   "is clearly visible, looking towards the camera.")
+NOT_A_PICTURE_MESSAGE = "That file couldn't be opened as a picture. Please choose a JPG, PNG or WEBP photo."
+
+
 @router.post("/recognize/person")
 async def recognize_person(background_tasks: BackgroundTasks, file: UploadFile = File(...), scope: Scope = Depends(get_scope)):
-    """Receive an image, detect faces, search Qdrant for identity."""
+    """Find the largest face in the picture and look it up in the caller's circle.
+
+    status: identified (person.certainty is "sure" or "maybe"), unknown, or
+    no_face_detected. "maybe" means: ask before naming them.
+    """
     file_id = str(uuid.uuid4())
-    ext = Path(file.filename).suffix
-    temp_path = TEMP_DIR / f"{file_id}{ext}"
-    
+    temp_path = TEMP_DIR / f"{file_id}{Path(file.filename or '').suffix[:8]}"
+
     try:
         with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
-        embedding = await run_in_threadpool(face_service.generate_embedding, str(temp_path))
-        
+
+        analysis = await run_in_threadpool(face_service.analyze_photo, str(temp_path))
+        embedding = analysis["embedding"]
         if not embedding:
             return {"status": "no_face_detected", "person": None}
-            
+
         matches = await run_in_threadpool(memory_service.search_face, embedding, scope.circle_id)
-        
         if matches:
             best_match = matches[0]
-            if best_match.score > 0.4:
-                name = best_match.payload.get("name", "Unknown")
-                relation = best_match.payload.get("relation", "Unknown")
-                notes = best_match.payload.get("notes", "")
-
+            certainty = match_band(best_match.score)
+            if certainty:
+                payload = best_match.payload or {}
                 return {
                     "status": "identified",
                     "person": {
-                        "name": name,
-                        "relation": relation,
+                        "name": payload.get("name", "Unknown"),
+                        "relation": payload.get("relation", "Unknown"),
                         "confidence": best_match.score,
-                        "id": best_match.payload.get("person_id"),
-                        "notes": notes,
-                        "image": best_match.payload.get("image_base64", None),
-                        "audio": best_match.payload.get("audio_base64", None)
+                        "certainty": certainty,
+                        "id": payload.get("person_id"),
+                        "notes": payload.get("notes", ""),
+                        "image": payload.get("image_base64", None),
+                        "audio": payload.get("audio_base64", None)
                     }
                 }
 
         return {"status": "unknown", "person": None}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         if temp_path.exists():
             temp_path.unlink()
+
+
+async def _enroll_face(*, collection: str, name: str, relation: str, notes: Optional[str], age: Optional[int],
+                       file: UploadFile, audio_file: Optional[UploadFile], scope: Scope) -> dict:
+    """Save the photo (and voice clip), embed the face and store it in faces or patients."""
+    file_id = str(uuid.uuid4())
+    filename = f"{_safe_name(name)}_{file_id}.jpg"
+    perm_path = _circle_dir(ENROLL_DIR, scope.circle_id) / filename
+
+    audio_b64 = None
+    if audio_file:
+        audio_path = _circle_dir(AUDIO_ENROLL_DIR, scope.circle_id) / f"{_safe_name(name)}_{file_id}.webm"
+        try:
+            with open(audio_path, "wb") as buffer:
+                shutil.copyfileobj(audio_file.file, buffer)
+            with open(audio_path, "rb") as f:
+                audio_b64 = base64.b64encode(f.read()).decode("utf-8")
+        except Exception as e:
+            print(f"Error saving audio: {e}", flush=True)
+
+    try:
+        with open(perm_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        analysis = await run_in_threadpool(face_service.analyze_photo, str(perm_path))
+        embedding = analysis["embedding"]
+        if not embedding:
+            perm_path.unlink()
+            raise HTTPException(status_code=400, detail=NOT_A_PICTURE_MESSAGE if analysis["faces"] < 0 else NO_FACE_MESSAGE)
+
+        img_b64 = encode_image_base64(str(perm_path))
+        avatar_url = avatar_service.generate_avatar(str(perm_path))
+        about = notes or f"This is {name}, your {relation}."
+
+        metadata = {
+            "name": name,
+            "relation": relation,
+            "age": age,
+            "type": "person" if collection == "faces" else "patient_contact",
+            "notes": about,
+            "image_base64": img_b64,
+            "avatar_url": avatar_url,
+            "photo_file": filename,
+            "embed_version": EMBED_VERSION,
+        }
+        if audio_b64:
+            metadata["audio_base64"] = audio_b64
+
+        store = memory_service.store_face_memory if collection == "faces" else memory_service.store_patient_memory
+        await run_in_threadpool(
+            store,
+            person_id=name.replace(" ", "_"),
+            embedding=embedding,
+            metadata=metadata,
+            circle_id=scope.circle_id
+        )
+
+        # Cross-index to Qdrant text_knowledge for semantic search
+        try:
+            await run_in_threadpool(
+                semantic_memory.learn_person,
+                {"name": name, "relation": relation, "notes": about},
+                scope.circle_id
+            )
+        except Exception as q_err:
+            print(f"Note: Could not cross-index {name} to text_knowledge: {q_err}", flush=True)
+
+        return {"status": "stored", "name": name, "avatar_url": avatar_url, "faces": analysis["faces"]}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        if perm_path.exists():
+            perm_path.unlink()
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/remember/person")
 async def remember_person(
@@ -106,79 +190,13 @@ async def remember_person(
     notes: str = Form(None),
     age: int = Form(None),
     file: UploadFile = File(...),
-    audio_file: UploadFile = File(None)
-,
+    audio_file: UploadFile = File(None),
     scope: Scope = Depends(get_scope)
 ):
-    """Enroll a new person with optional voice sample."""
-    file_id = str(uuid.uuid4())
-    filename = f"{_safe_name(name)}_{file_id}.jpg"
-    perm_path = _circle_dir(ENROLL_DIR, scope.circle_id) / filename
-    
-    audio_b64 = None
-    if audio_file:
-        audio_path = _circle_dir(AUDIO_ENROLL_DIR, scope.circle_id) / f"{_safe_name(name)}_{file_id}.webm"
-        try:
-            with open(audio_path, "wb") as buffer:
-                shutil.copyfileobj(audio_file.file, buffer)
-            with open(audio_path, "rb") as f:
-                audio_b64 = base64.b64encode(f.read()).decode("utf-8")
-        except Exception as e:
-            print(f"Error saving audio: {e}", flush=True)
+    """Enroll a new person with optional voice sample. 400 if the photo has no face."""
+    return await _enroll_face(collection="faces", name=name, relation=relation, notes=notes, age=age,
+                              file=file, audio_file=audio_file, scope=scope)
 
-    try:
-        with open(perm_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        embedding = await run_in_threadpool(face_service.generate_embedding, str(perm_path))
-        
-        if not embedding:
-            perm_path.unlink()
-            raise HTTPException(status_code=400, detail="No face detected in enrollment photo. Please look at the camera.")
-
-        img_b64 = encode_image_base64(str(perm_path))
-        avatar_url = avatar_service.generate_avatar(str(perm_path))
-            
-        metadata = {
-            "name": name,
-            "relation": relation,
-            "age": age,
-            "type": "person",
-            "notes": notes or f"This is {name}, your {relation}.",
-            "image_base64": img_b64,
-            "avatar_url": avatar_url
-        }
-        if audio_b64:
-            metadata["audio_base64"] = audio_b64
-
-        await run_in_threadpool(
-            memory_service.store_face_memory,
-            person_id=name.replace(" ", "_"),
-            embedding=embedding,
-            metadata=metadata,
-            circle_id=scope.circle_id
-        )
-
-        # Cross-index to Qdrant text_knowledge for semantic search
-        try:
-            await run_in_threadpool(
-                semantic_memory.learn_person,
-                {
-                    "name": name,
-                    "relation": relation,
-                    "notes": notes or f"This is {name}, your {relation}."
-                },
-                scope.circle_id
-            )
-        except Exception as q_err:
-            print(f"Note: Could not cross-index person to text_knowledge: {q_err}", flush=True)
-        
-        return {"status": "stored", "name": name, "avatar_url": avatar_url}
-        
-    except Exception as e:
-        if perm_path.exists():
-            perm_path.unlink()
-        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/remember/patient")
 async def remember_patient(
@@ -188,79 +206,17 @@ async def remember_patient(
     notes: str = Form(None),
     age: int = Form(None),
     file: UploadFile = File(...),
-    audio_file: UploadFile = File(None)
-,
+    audio_file: UploadFile = File(None),
     scope: Scope = Depends(get_scope)
 ):
     """Enroll a new PATIENT/Person via Caregiver (Stored in 'patients' collection)."""
-    file_id = str(uuid.uuid4())
-    filename = f"{_safe_name(name)}_{file_id}.jpg"
-    perm_path = _circle_dir(ENROLL_DIR, scope.circle_id) / filename
-    
-    audio_b64 = None
-    if audio_file:
-        audio_path = _circle_dir(AUDIO_ENROLL_DIR, scope.circle_id) / f"{_safe_name(name)}_{file_id}.webm"
-        try:
-            with open(audio_path, "wb") as buffer:
-                shutil.copyfileobj(audio_file.file, buffer)
-            with open(audio_path, "rb") as f:
-                audio_b64 = base64.b64encode(f.read()).decode("utf-8")
-        except Exception as e:
-            print(f"Error saving audio: {e}", flush=True)
-
     try:
-        with open(perm_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        embedding = await run_in_threadpool(face_service.generate_embedding, str(perm_path))
-        
-        if not embedding:
-            perm_path.unlink()
-            return {"status": "error", "message": "No face detected in enrollment photo."}
-
-        img_b64 = encode_image_base64(str(perm_path))
-        avatar_url = avatar_service.generate_avatar(str(perm_path))
-            
-        metadata = {
-            "name": name,
-            "relation": relation,
-            "age": age,
-            "type": "patient_contact",
-            "notes": notes or f"This is {name}, your {relation}.",
-            "image_base64": img_b64,
-            "avatar_url": avatar_url
-        }
-        if audio_b64:
-            metadata["audio_base64"] = audio_b64
-
-        await run_in_threadpool(
-            memory_service.store_patient_memory,
-            person_id=name.replace(" ", "_"),
-            embedding=embedding,
-            metadata=metadata,
-            circle_id=scope.circle_id
-        )
-
-        # Cross-index to Qdrant text_knowledge for semantic search
-        try:
-            await run_in_threadpool(
-                semantic_memory.learn_person,
-                {
-                    "name": name,
-                    "relation": relation,
-                    "notes": notes or f"This is {name}, your {relation}."
-                },
-                scope.circle_id
-            )
-        except Exception as q_err:
-            print(f"Note: Could not cross-index patient to text_knowledge: {q_err}", flush=True)
-        
-        return {"status": "stored", "name": name, "avatar_url": avatar_url}
-        
-    except Exception as e:
-        if perm_path.exists():
-            perm_path.unlink()
-        raise HTTPException(status_code=500, detail=str(e))
+        return await _enroll_face(collection="patients", name=name, relation=relation, notes=notes, age=age,
+                                  file=file, audio_file=audio_file, scope=scope)
+    except HTTPException as e:
+        if e.status_code == 400:  # this route has always answered "no face" with a 200
+            return {"status": "error", "message": e.detail}
+        raise
 
 @router.post("/remember/object")
 async def remember_object(

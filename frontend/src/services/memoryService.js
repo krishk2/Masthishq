@@ -1,3 +1,4 @@
+import { getLanguage } from '../i18n';
 import apiClient from './apiClient';
 
 export const memoryService = {
@@ -52,6 +53,21 @@ export const memoryService = {
     return response.data;
   },
 
+  // "Is this my afternoon tablet?": compare a camera frame with what the family
+  // set up. Returns { verdict, say, retry, expected, seen, label_text }.
+  async checkItem(imageBlob, question, attempt = 1) {
+    const formData = new FormData();
+    formData.append('file', imageBlob, 'frame.jpg');
+    formData.append('question', question);
+    formData.append('attempt', String(attempt));
+    formData.append('language', getLanguage());
+    const response = await apiClient.post('/check/item', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 40000,
+    });
+    return response.data;
+  },
+
   async findObject(imageBlob) {
     const formData = new FormData();
     formData.append('file', imageBlob, 'query.jpg');
@@ -74,6 +90,12 @@ export const memoryService = {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
     return response.data;
+  },
+
+  /** Everything enrolled in the care circle (names and details, no photos): {faces, objects, ...}. */
+  async listMemories() {
+    const response = await apiClient.get('/memory/list');
+    return response.data || {};
   },
 
   async getDebugNames() {

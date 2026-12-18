@@ -20,12 +20,16 @@ class User(Document):
     emergency_phone: Optional[str] = None
     notes: Optional[str] = None
     onboarding_completed: bool = False
+    # "en", "hi" or "te" (app/core/languages.py): the language of replies, voice and screens.
+    language: str = "en"
     # Care circle the user currently works in. All of the user's data
     # (faces, objects, memories, reminders, tasks, quizzes) is scoped to it.
     circle_id: Optional[str] = None
     # The user's own private circle, created at sign-up. Leaving a shared
     # circle returns the user here, so nothing they added before is lost.
     home_circle_id: Optional[str] = None
+    # Set only for "sample family" accounts: they are deleted after this time.
+    sample_expires_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.now)
 
     class Settings:

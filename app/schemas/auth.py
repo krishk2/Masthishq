@@ -1,6 +1,10 @@
 from datetime import datetime
 from typing import List, Optional
+from typing import Literal
+
 from pydantic import BaseModel, EmailStr, Field
+
+Language = Literal["en", "hi", "te"]
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -19,6 +23,12 @@ class UserUpdate(BaseModel):
     emergency_phone: Optional[str] = None
     notes: Optional[str] = None
     onboarding_completed: Optional[bool] = None
+    language: Optional[Language] = None
+
+
+class LanguageUpdate(BaseModel):
+    language: Language
+
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -31,6 +41,7 @@ class Token(BaseModel):
     name: str
     onboarding_completed: bool = False
     preferred_name: Optional[str] = None
+    language: str = "en"
     # True when this sign-in created the account (e.g. first Google sign-in).
     is_new: bool = False
 
@@ -56,6 +67,7 @@ class UserPublic(BaseModel):
     emergency_phone: Optional[str] = None
     notes: Optional[str] = None
     onboarding_completed: bool = False
+    language: str = "en"
     created_at: Optional[datetime] = None
 
     @classmethod
@@ -70,6 +82,7 @@ class UserPublic(BaseModel):
             emergency_phone=user.emergency_phone,
             notes=user.notes,
             onboarding_completed=bool(user.onboarding_completed),
+            language=getattr(user, "language", None) or "en",
             created_at=user.created_at,
         )
 
@@ -88,3 +101,8 @@ class CircleInfo(BaseModel):
 
 class CircleJoin(BaseModel):
     care_code: str = Field(..., min_length=4, max_length=32)
+
+
+class SampleStart(BaseModel):
+    """Optional: the browser's timezone, so the sample reminders fall at sensible local times."""
+    timezone: Optional[str] = Field(None, max_length=64)

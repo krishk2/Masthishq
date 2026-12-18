@@ -1,4 +1,7 @@
 import apiClient from './apiClient';
+import { setLanguage } from '../i18n';
+
+const SAMPLE_KEY = 'masthishq.sample';
 
 const saveSession = (data) => {
   const { access_token, role, name, preferred_name, onboarding_completed } = data;
@@ -8,6 +11,9 @@ const saveSession = (data) => {
     if (name) localStorage.setItem('name', name);
     if (preferred_name) localStorage.setItem('preferred_name', preferred_name);
     localStorage.setItem('onboarding_completed', onboarding_completed ? 'true' : 'false');
+    // The account's language wins, except a brand-new account's default: then
+    // the language chosen on this device is kept (and saved on the account).
+    if (data.language && !(data.is_new && data.language === 'en')) setLanguage(data.language, { remote: false });
   }
   return data;
 };
@@ -86,7 +92,37 @@ export const authService = {
     return response.data;
   },
 
+  // "Try it with a sample family": a private, ready-filled family (Asha, the
+  // patient, and Priya, her daughter) made for this visitor and deleted after
+  // 24 hours. Both sign-ins are kept so the visitor can switch views.
+  async startSample(role = 'patient') {
+    let timezone;
+    try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* server default */ }
+    const response = await apiClient.post('/auth/sample', { timezone });
+    const { patient, caregiver, expires_at } = response.data;
+    localStorage.setItem(SAMPLE_KEY, JSON.stringify({ patient, caregiver, expires_at }));
+    return saveSession(role === 'caregiver' ? caregiver : patient);
+  },
+
+  /** The sample family this browser is using, or null. */
+  getSample() {
+    try {
+      const sample = JSON.parse(localStorage.getItem(SAMPLE_KEY) || 'null');
+      if (sample && new Date(sample.expires_at) > new Date()) return sample;
+    } catch { /* ignore */ }
+    localStorage.removeItem(SAMPLE_KEY);
+    return null;
+  },
+
+  /** Switch between the sample patient's and caregiver's view. */
+  switchSampleRole(role) {
+    const sample = this.getSample();
+    if (!sample?.[role]) return null;
+    return saveSession(sample[role]);
+  },
+
   logout() {
+    localStorage.removeItem(SAMPLE_KEY);
     localStorage.removeItem('token');
     localStorage.removeItem('role');
     localStorage.removeItem('name');

@@ -600,7 +600,7 @@ const PatientOnboarding = ({ onComplete, initialData = {} }) => {
                     padding: 32px 24px;
                     box-sizing: border-box;
                     color: white;
-                    font-family: 'Inter', system-ui, sans-serif;
+                    font-family: var(--font-body);
                 }
                 .onboarding-card {
                     background: rgba(30, 41, 59, 0.85);

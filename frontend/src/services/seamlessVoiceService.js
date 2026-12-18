@@ -1,24 +1,44 @@
 /**
  * Seamless Voice Assistant Service
- * Combines Silero VAD (neural voice activity detection) + Moonshine ASR (in-browser model)
- * Provides instant speech boundary detection, seamless mic on/off, interruption (barge-in),
- * and fast local transcription.
+ * Silero VAD (neural voice activity detection, in the browser) finds where speech
+ * starts and ends; each spoken sentence is then turned into text by
+ *  1. Whisper large-v3 in the cloud (accurate, multilingual), or, when that is
+ *     unavailable or fails (offline, no API key),
+ *  2. Moonshine in the browser (English only).
+ * Also handles seamless mic on/off and interruption (barge-in).
  */
 
 import { startSileroVAD, pauseSileroVAD, stopSileroVAD, isMicAvailable } from './sileroVAD';
 import { initMoonshineSTT, transcribeAudioWithMoonshine, getMoonshineStatus } from './moonshineSTT';
+import { cloudSttAvailable, transcribeWithCloud } from './cloudSTT';
 import { cancelSpeech } from './browserSpeech';
 
 let isSessionActive = false;
 let isTranscribing = false;
 
 /**
- * Preload Moonshine in the background
+ * Get speech to text ready: nothing to download when the cloud is available;
+ * otherwise warm up the on-device Moonshine model.
  */
 export function preloadSpeechEngine() {
-  initMoonshineSTT().catch((err) => {
-    console.warn('[SeamlessVoice] Moonshine background warm-up note:', err.message);
+  cloudSttAvailable().then((cloud) => {
+    if (cloud) return;
+    initMoonshineSTT().catch((err) => {
+      console.warn('[SeamlessVoice] Moonshine background warm-up note:', err.message);
+    });
   });
+}
+
+/** Cloud Whisper first, on-device Moonshine if the cloud can't be reached. */
+async function transcribe(audioBuffer) {
+  if (await cloudSttAvailable()) {
+    try {
+      return await transcribeWithCloud(audioBuffer);
+    } catch (err) {
+      console.warn('[SeamlessVoice] Cloud speech to text failed, using on-device Moonshine:', err.message);
+    }
+  }
+  return transcribeAudioWithMoonshine(audioBuffer);
 }
 
 /**
@@ -49,8 +69,8 @@ export async function startSeamlessVoiceSession({
   isSessionActive = true;
 
   try {
-    // Warm up Moonshine concurrently
-    initMoonshineSTT().catch(() => {});
+    // Warm up speech to text concurrently (Moonshine only if the cloud is unavailable)
+    preloadSpeechEngine();
 
     await startSileroVAD({
       positiveSpeechThreshold: 0.55,
@@ -71,12 +91,12 @@ export async function startSeamlessVoiceSession({
         onTranscribingState?.(true);
 
         try {
-          const { text } = await transcribeAudioWithMoonshine(audioBuffer);
+          const { text } = await transcribe(audioBuffer);
           if (text && text.trim()) {
             onSpeechEnd?.(text.trim());
           }
         } catch (err) {
-          console.error('[SeamlessVoice] Moonshine transcription error:', err);
+          console.error('[SeamlessVoice] Transcription error:', err);
           onError?.(err);
         } finally {
           isTranscribing = false;

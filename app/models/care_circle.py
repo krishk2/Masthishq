@@ -19,6 +19,8 @@ class CareCircle(Document):
     # Family's IANA timezone (e.g. "Asia/Kolkata"). Reminder times without an
     # explicit timezone are read in it; unset means Asia/Kolkata.
     timezone: Optional[str] = None
+    # Set only for "sample family" circles: deleted with all their data after this time.
+    sample_expires_at: Optional[datetime] = None
 
     class Settings:
         name = "care_circles"

@@ -71,14 +71,15 @@ def init_qdrant_collections(client):
         return
 
     from qdrant_client.models import VectorParams, Distance
+    from app.services.text_embedder import text_embedder
 
     collections_config = {
         "faces": VectorParams(size=512, distance=Distance.COSINE),
         "patients": VectorParams(size=512, distance=Distance.COSINE),
         "objects": VectorParams(size=1280, distance=Distance.COSINE),
         "sessions": VectorParams(size=1, distance=Distance.COSINE),
-        "text_knowledge": VectorParams(size=384, distance=Distance.COSINE),
-        "reminders": VectorParams(size=384, distance=Distance.COSINE),
+        "text_knowledge": VectorParams(size=text_embedder.dim, distance=Distance.COSINE),
+        "reminders": VectorParams(size=text_embedder.dim, distance=Distance.COSINE),
         "push_subscriptions": VectorParams(size=1, distance=Distance.COSINE)
     }
 

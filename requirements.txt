@@ -1,9 +1,8 @@
 fastapi==0.125.0
 uvicorn==0.38.0
 python-multipart==0.0.20
-pydantic==2.12.5
+pydantic[email]==2.12.5
 pydantic-settings==2.12.0
-python-dotenv==1.2.1
 requests==2.32.5
 qdrant-client>=1.20.0
 groq==1.0.0
@@ -16,11 +15,10 @@ opencv-python-headless>=4.8.0,<5.0.0
 pywebpush
 apscheduler
 keras-facenet
-tf-keras
+tensorflow  # keras-facenet imports it directly (it does not declare it); tf.keras is Keras 3
 motor
 beanie<2  # 2.x breaks the in-memory Mongo (mongomock-motor) used by the tests
 pymongo>=4.11.0
 passlib[argon2]
 python-jose[cryptography]
-pydantic[email]
 tzdata

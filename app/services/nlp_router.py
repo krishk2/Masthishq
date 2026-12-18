@@ -1,6 +1,6 @@
 """
 Semantic NLP Router for Masthishq
-Uses SentenceTransformers ('all-MiniLM-L6-v2') to classify patient queries
+Uses the shared multilingual text embedder (TEXT_EMBED_MODEL) to classify patient queries
 via fast cosine similarity against semantic intent clusters (~1-2ms on CPU).
 """
 
@@ -81,12 +81,10 @@ class SemanticNLPRouter:
             return
 
         semantic_memory.load_model()
-        encoder = semantic_memory.encoder
-        if not encoder:
-            return
+        embedder = semantic_memory.embedder
 
         for intent, phrases in INTENT_CLUSTERS.items():
-            vectors = encoder.encode(phrases, normalize_embeddings=True)
+            vectors = np.array(embedder.queries(phrases))
             centroid = np.mean(vectors, axis=0)
             norm = np.linalg.norm(centroid)
             if norm > 0:
@@ -104,12 +102,10 @@ class SemanticNLPRouter:
         if not self._is_initialized:
             self.load_model()
 
-        encoder = semantic_memory.encoder
-        if not encoder or not self.centroids:
+        if not self.centroids:
             return "CHAT", 0.5, {}
 
-        # Vectorize query
-        query_vec = encoder.encode([query.strip()], normalize_embeddings=True)[0]
+        query_vec = np.array(semantic_memory.embedder.query(query.strip()))
 
         scores: Dict[str, float] = {}
         for intent, centroid in self.centroids.items():

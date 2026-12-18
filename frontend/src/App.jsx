@@ -1,25 +1,33 @@
-import React, { useState, useEffect } from 'react';
-import CameraView from './components/CameraView';
-import AudioRecorder from './components/AudioRecorder';
-import ChatInterface from './components/ChatInterface';
-import EnrollmentForm from './components/EnrollmentForm';
-import AvatarCanvas from './components/AvatarCanvas';
-import PatientOnboarding from './components/PatientOnboarding';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 
 // Services (SOLID Architecture)
 import { authService, memoryService, chatService } from './services';
 import { speakWithBrowserTTS } from './services/browserSpeech';
-import { initSmolVLM, describeSceneHybrid } from './services/smolvlmService';
+import { getLanguage, t } from './i18n';
+import './utils/textSize'; // applies the saved text size before the first paint
+import { describeSceneHybrid, willDescribeOnDevice, warmUpVisionWhenIdle } from './services/smolvlmService';
 import { UNAUTHORIZED_EVENT } from './services/apiClient';
 import { resubscribeIfGranted, unsubscribeFromPush } from './utils/push';
 
 // Pages
 import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
-import CaregiverDashboard from './pages/CaregiverDashboard';
-import PatientQuiz from './components/PatientQuiz';
-import CareCirclePanel from './components/CareCirclePanel';
-import NavBar from './components/SideNav'; // Imported as NavBar
+import NavBar from './components/NavBar';
+import ReminderAlert from './components/ReminderAlert';
+import AlertsPrompt from './components/AlertsPrompt';
+import PageLoader from './components/PageLoader';
+import SampleBanner from './components/SampleBanner';
+import { views, prefetchViewsFor } from './views';
+
+// Signed-in screens load on first use, so the landing and sign-in pages stay light
+// (no camera models, 3D avatar or charts until someone actually needs them).
+const ChatInterface = lazy(views.chat);
+const EnrollmentForm = lazy(views.enrollment);
+const AvatarCanvas = lazy(views.avatar);
+const PatientOnboarding = lazy(views.onboarding);
+const CaregiverDashboard = lazy(views.caregiver);
+const PatientQuiz = lazy(views.quiz);
+const CareCirclePanel = lazy(views.circle);
 
 
 function App() {
@@ -44,6 +52,7 @@ function App() {
   const [userRole, setUserRole] = useState(null);
   const [userName, setUserName] = useState('');
   const [authNotice, setAuthNotice] = useState('');
+  const [sample, setSample] = useState(() => authService.getSample());
   const [redirectTarget, setRedirectTarget] = useState(null);
 
   // Handlers
@@ -58,8 +67,8 @@ function App() {
             notes: data.notes || '',
             imageBlob: data.imageBlob
           });
-          addBotMessage(`I've remembered your ${data.name}.`);
-          speakResponse(`I have remembered your ${data.name}.`);
+          addBotMessage(t('remembered.item', { name: data.name }));
+          speakResponse(t('remembered.item', { name: data.name }));
           return res;
         } else {
           const res = await memoryService.rememberPerson({
@@ -71,8 +80,8 @@ function App() {
             audioBlob: data.audioBlob
           });
           const avatarUrl = res.avatar_url;
-          addBotMessage(`I've remembered ${data.name}.`);
-          speakResponse(`I have remembered ${data.name}.`);
+          addBotMessage(t('remembered.person', { name: data.name }));
+          speakResponse(t('remembered.person', { name: data.name }));
           return { avatar_url: avatarUrl };
         }
       } catch (e) {
@@ -103,6 +112,7 @@ function App() {
       setUserRole(savedRole);
       setUserName(name);
       resubscribeIfGranted();
+      prefetchViewsFor(savedRole);
 
       if (savedRole === 'caregiver') {
         setView('caregiver');
@@ -112,7 +122,7 @@ function App() {
           setMode('person');
           const pName = authService.getPreferredName();
           setMessages([
-            { role: 'bot', text: `Welcome back, ${pName || 'friend'}! Show me a face or object, or ask me a question.` }
+            { role: 'bot', text: t('welcome.back', { name: pName || 'friend' }) }
           ]);
         } else {
           setView('onboarding');
@@ -125,18 +135,17 @@ function App() {
       setView('landing');
     }
 
-    setSuggestions([
-      "Who is this?",
-      "Where is my wallet?",
-      "Enroll new person",
-      "Enroll new object"
-    ]);
-
-    // Preload Florence-2 Vision Engine in background for instant client-side WebGPU vision
-    initSmolVLM().catch((err) => {
-      console.log('Florence-2 background preload note:', err.message);
-    });
+    // The chat's own action buttons cover the general questions; suggestions
+    // appear after someone is recognised (updateSuggestions).
+    setSuggestions([]);
   }, []);
+
+  // On-device vision: if this browser already has the model, have it ready for the
+  // patient (a few seconds, no download). Otherwise the cloud answers until the
+  // camera is first used, which starts the download on suitable devices.
+  useEffect(() => {
+    if (isAuthenticated && userRole === 'patient') warmUpVisionWhenIdle({ onlyIfCached: true });
+  }, [isAuthenticated, userRole]);
 
   // Secure View Transition with Route Guarding
   const handleViewChange = (targetView) => {
@@ -181,6 +190,7 @@ function App() {
     const preferred = authService.getPreferredName();
     setUserName(preferred);
     resubscribeIfGranted();
+    prefetchViewsFor(role);
 
     if (role === 'caregiver') {
       setView('caregiver');
@@ -191,7 +201,7 @@ function App() {
       } else {
         setView(redirectTarget || 'patient');
         setMode('person');
-        const welcomeText = `Welcome back, ${preferred || 'friend'}! I'm Masthishq. How can I help you today?`;
+        const welcomeText = t('welcome.back', { name: preferred || 'friend' });
         setMessages([{ role: 'bot', text: welcomeText }]);
         speakResponse(welcomeText);
       }
@@ -205,7 +215,7 @@ function App() {
     const name = patientData.preferred_name || authService.getPreferredName() || 'Friend';
     setUserName(name);
 
-    const welcomeMsg = `Welcome, ${name}! I'm Masthishq, your personal memory companion. I'm right here by your side whenever you need a face recognized, an everyday object found, or someone to talk to.`;
+    const welcomeMsg = t('welcome.new', { name });
     setMessages([
       { role: 'bot', text: welcomeMsg }
     ]);
@@ -229,15 +239,40 @@ function App() {
     setMessages([{ role: 'bot', text: "Hello! Show me a face or object, or ask me a question." }]);
   };
 
-  const handleLogout = async () => {
+  const handleLogout = async (nextView = 'landing') => {
     await unsubscribeFromPush(); // needs the token, so before it is cleared
     authService.logout();
-    resetSession('landing');
+    setSample(null);
+    resetSession(nextView);
+  };
+
+  // "Try it with a sample family": a private, ready-filled family, no sign-up.
+  // Errors are shown by the page that offered it.
+  const startSample = async (role = 'patient') => {
+    if (authService.getToken()) {
+      await unsubscribeFromPush();
+      authService.logout();
+    }
+    await authService.startSample(role);
+    setSample(authService.getSample());
+    resetSession(view);
+    handleAuthSuccess(role);
+  };
+
+  const switchSampleRole = (role) => {
+    if (!authService.switchSampleRole(role)) return;
+    resetSession(view);
+    handleAuthSuccess(role);
   };
 
   // The server rejected the saved token (e.g. it expired): back to sign-in.
   useEffect(() => {
-    const onUnauthorized = () => resetSession('login', 'Your session has ended. Please sign in again.');
+    const onUnauthorized = () => {
+      const wasSample = !!localStorage.getItem('masthishq.sample');
+      if (wasSample) authService.logout(); // the sample family has been cleared
+      setSample(null);
+      resetSession(wasSample ? 'landing' : 'login', wasSample ? '' : 'Your session has ended. Please sign in again.');
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, []);
@@ -264,7 +299,7 @@ function App() {
       if (options.addUserMessage) {
         setMessages((prev) => [...prev, { role: 'user', text: vlmPrompt }]);
       }
-      setProcessingStatus('Analyzing scene with Florence-2 (WebGPU)...');
+      setProcessingStatus(willDescribeOnDevice() ? 'Looking closely (on this device)...' : 'Looking closely...');
       try {
         const vlmRes = await describeSceneHybrid({
           imageSource: options.canvas || blob,
@@ -273,13 +308,12 @@ function App() {
           detectedObjects: clientDetections,
         });
 
-        const devLabel = vlmRes.device === 'webgpu' ? 'WebGPU Turbo' : 'CPU WASM';
         const badge =
           vlmRes.source === 'browser-florence2'
-            ? `✦ Florence-2 Base (${devLabel})`
-            : vlmRes.source === 'browser-smolvlm'
-            ? `✦ SmolVLM (${devLabel})`
-            : '✦ Groq Cloud VLM';
+            ? `✦ Described on this device (${vlmRes.device === 'webgpu' ? 'GPU' : 'CPU'})`
+            : vlmRes.source === 'backend-vlm'
+            ? '✦ Described by cloud vision'
+            : '✦ Live object detector';
         addBotMessage(`${vlmRes.text}\n\n_${badge}_`);
         speakResponse(vlmRes.text);
       } catch (err) {
@@ -305,10 +339,10 @@ function App() {
             notes: enrollData.notes,
             imageBlob: blob
           });
-          addBotMessage(`I've remembered your ${enrollData.name}.`);
-          speakResponse(`I have remembered your ${enrollData.name}.`);
+          addBotMessage(t('remembered.item', { name: enrollData.name }));
+          speakResponse(t('remembered.item', { name: enrollData.name }));
         } else {
-          const res = await memoryService.rememberPerson({
+          await memoryService.rememberPerson({
             name: enrollData.name,
             relation: enrollData.relation,
             age: enrollData.age,
@@ -316,12 +350,8 @@ function App() {
             imageBlob: blob,
             audioBlob: enrollData.audioBlob
           });
-          if (res.avatar_url) {
-            addBotMessage(`I've remembered ${enrollData.name}. (Avatar Created)`);
-          } else {
-            addBotMessage(`I've remembered ${enrollData.name}.`);
-          }
-          speakResponse(`I have remembered ${enrollData.name}.`);
+          addBotMessage(t('remembered.person', { name: enrollData.name }));
+          speakResponse(t('remembered.person', { name: enrollData.name }));
         }
         setMode('person');
         setEnrollData(null);
@@ -336,32 +366,63 @@ function App() {
       return;
     }
 
+    // A frame with no face gets a quick answer on the device, without asking the
+    // server. Only when the face guide is already loaded, so nobody waits for it.
+    if (mode === 'person') {
+      try {
+        const faces = await import('./services/faceDetector');
+        if (faces.isFaceDetectorReady()) {
+          const check = await faces.checkPhotoBlob(blob, { timeoutMs: 2500 });
+          if (check?.status === 'none') {
+            addBotMessage(t('face.none'));
+            speakResponse(t('face.none'));
+            setIsProcessing(false);
+            return;
+          }
+        }
+      } catch { /* the server checks too */ }
+    }
+
     try {
       const data = mode === 'person'
         ? await memoryService.recognizePerson(blob)
         : await memoryService.findObject(blob);
 
       if (mode === 'person' && data.status === 'identified') {
+        const { name, relation, certainty } = data.person;
+        const related = relation && !['unknown', 'acquaintance'].includes(relation.toLowerCase());
+        // The relation is the family's own words; in Hindi or Telugu it is shown as typed.
+        const who = !related ? name : getLanguage() === 'en' ? `${name}, your ${relation.toLowerCase()}` : `${name} (${relation})`;
         setCurrentPerson(data.person);
-        addBotMessage(`I see ${data.person.name}.`);
         updateSuggestions(data.person);
-        speakResponse(`Hello ${data.person.name}.`);
+        if (certainty === 'maybe') {
+          // Close but not certain: never state a name as fact.
+          addBotMessage(t('face.maybe', { who }));
+          speakResponse(t('face.maybe', { who }));
+        } else {
+          addBotMessage(t('face.sure', { who }));
+          speakResponse(t('face.sure', { who }));
+        }
+      } else if (mode === 'person' && data.status === 'no_face_detected') {
+        addBotMessage(t('face.none'));
+        speakResponse(t('face.none'));
       } else if (mode === 'object' && data.status === 'identified') {
-        const loc = data.object.location || "unknown location";
-        addBotMessage(`I found your ${data.object.name}. It is usually in ${loc}.`);
-        speakResponse(`That is your ${data.object.name}. Location: ${loc}.`);
+        const loc = data.object.location;
+        const found = t('object.known', { name: data.object.name, where: loc ? t('object.where', { loc }) : '' }).trim();
+        addBotMessage(found);
+        speakResponse(found);
       } else if (mode === 'object' && data.status === 'generic_detection') {
         const objects = data.objects.map(o => o.object).join(", ");
-        addBotMessage(`I see: ${objects}. (Not in my personal memory)`);
-        speakResponse(`I see ${objects}.`);
+        addBotMessage(t('object.seen', { what: objects }));
+        speakResponse(t('object.seen', { what: objects }));
       } else if (mode === 'object' && clientDetections && clientDetections.length > 0) {
-        const topObject = clientDetections[0].class;
         const objectList = clientDetections.slice(0, 3).map(o => o.class).join(", ");
-        addBotMessage(`I see: ${objectList}. (Detected live on-device)`);
-        speakResponse(`I see ${topObject}.`);
+        addBotMessage(t('object.seen', { what: objectList }));
+        speakResponse(t('object.seen', { what: clientDetections[0].class }));
       } else {
-        addBotMessage(`I don't recognize that ${mode}.`);
-        speakResponse(`I don't know who that is.`);
+        const unknown = mode === 'person' ? t('face.unknown') : t('object.unknown');
+        addBotMessage(unknown);
+        speakResponse(unknown);
       }
     } catch (err) {
       console.error(err);
@@ -373,9 +434,9 @@ function App() {
 
   const updateSuggestions = (person) => {
     setSuggestions([
-      `Who is ${person.name}?`,
-      `How does ${person.name} talk?`,
-      `Any notes on ${person.name}?`
+      t('suggest.whoIs', { name: person.name }),
+      t('suggest.voice', { name: person.name }),
+      t('suggest.notes', { name: person.name }),
     ]);
   };
 
@@ -500,12 +561,13 @@ function App() {
   // VIEW ROUTING
   let content;
   if (view === 'landing') {
-    content = <LandingPage onGetStarted={() => handleViewChange('login')} />;
+    content = <LandingPage onGetStarted={() => handleViewChange('login')} onTrySample={startSample} />;
   }
   else if (view === 'login') {
     content = (
       <LoginPage 
         onSelectRole={handleAuthSuccess} 
+        onTrySample={startSample}
         authNotice={authNotice}
         onBackToLanding={() => setView('landing')}
       />
@@ -531,7 +593,10 @@ function App() {
         {/* MAIN STAGE (FULL WIDTH) */}
         <div className="main-stage">
           <div className="avatar-zone">
-            <AvatarCanvas isSpeaking={isSpeaking} isProcessing={isProcessing} processingStatus={processingStatus} message={avatarMessage} />
+            {/* The 3D avatar is the heaviest part: the chat is usable while it loads. */}
+            <Suspense fallback={null}>
+              <AvatarCanvas isSpeaking={isSpeaking} isProcessing={isProcessing} processingStatus={processingStatus} message={avatarMessage} />
+            </Suspense>
           </div>
           <div className="chat-zone">
             {mode === 'enroll_ui' ? (
@@ -558,6 +623,8 @@ function App() {
                 captureTrigger={captureTrigger}
                 enrollType={enrollType}
                 isSpeaking={isSpeaking}
+                onAssistantSay={(text) => { addBotMessage(text); speakResponse(text); }}
+                onAssistantSpeak={speakResponse}
               />
             )}
           </div>
@@ -638,7 +705,7 @@ function App() {
       <NavBar 
         onViewChange={handleViewChange} 
         currentView={view} 
-        onLogout={handleLogout}
+        onLogout={() => handleLogout()}
         isAuthenticated={isAuthenticated}
         userName={userName}
         userRole={userRole}
@@ -646,8 +713,22 @@ function App() {
       <main 
         className={`main-content-scroll-area ${view === 'patient' ? 'view-patient-mode' : 'view-scrollable-mode'}`}
       >
-        {content}
+        {isAuthenticated && sample && (
+          <SampleBanner sample={sample} role={userRole} onSwitch={switchSampleRole} onCreateAccount={() => handleLogout('login')} />
+        )}
+        <Suspense fallback={<PageLoader />}>
+          {content}
+        </Suspense>
       </main>
+
+      {/* Reminders from the family pop up on the patient's screen (with or without push notifications). */}
+      <ReminderAlert enabled={isAuthenticated && userRole === 'patient' && view !== 'onboarding'} />
+
+      {/* After sign-in: ask once, in plain words, to turn on reminder alerts for this device. */}
+      <AlertsPrompt
+        enabled={isAuthenticated && !['landing', 'login', 'onboarding'].includes(view)}
+        role={userRole}
+      />
 
       <style>{`
         .app-root-container {
@@ -661,9 +742,9 @@ function App() {
         }
         .main-content-scroll-area {
           flex: 1;
-          margin-top: 64px;
-          height: calc(100vh - 64px);
-          height: calc(100dvh - 64px);
+          margin-top: var(--nav-h);
+          height: calc(100vh - var(--nav-h));
+          height: calc(100dvh - var(--nav-h));
           width: 100%;
           box-sizing: border-box;
         }
@@ -685,11 +766,6 @@ function App() {
           }
         }
         @media (max-width: 767px) {
-          .main-content-scroll-area {
-            margin-top: 56px;
-            height: calc(100dvh - 56px - 60px);
-            padding-bottom: 0px;
-          }
           .view-patient-mode {
             overflow: hidden;
           }

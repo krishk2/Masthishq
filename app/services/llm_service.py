@@ -3,6 +3,7 @@ import base64
 import json
 from groq import Groq
 from app.core.config import settings
+from app.core.languages import DEFAULT_LANGUAGE, LANGUAGES, normalize_language, phrase
 from pydantic import BaseModel, Field, model_validator
 from typing import Literal, Optional, List, Any
 
@@ -36,13 +37,15 @@ class LLMService:
             except Exception as e:
                 print(f"DEBUG LLM: Failed to init Groq: {e}")
         
-    def generate_response(self, user_text: str, context: dict = None, override_prompt: str = None) -> str:
+    def generate_response(self, user_text: str, context: dict = None, override_prompt: str = None,
+                          language: str = DEFAULT_LANGUAGE) -> str:
         """
-        Generates a conversational response using Groq (GPT-OSS-20B).
+        Generates a conversational response using Groq (GPT-OSS-20B), in `language` (en, hi or te).
         """
+        language = normalize_language(language) or DEFAULT_LANGUAGE
         if not self.client:
             print("DEBUG LLM: No Client, using Fallback")
-            return self._fallback_response(context)
+            return self._fallback_response(context, language)
             
         try:
             print("DEBUG LLM: Sending request to Groq...")
@@ -93,6 +96,8 @@ class LLMService:
                     info = context.get("notes") or context.get("text")
                     context_str = f"Knowledge Info Found: {info}"
             
+            if language != DEFAULT_LANGUAGE:
+                system_prompt += " " + LANGUAGES[language]["reply"]
             messages = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": f"Context: {context_str}\n\nUser: {user_text}"}
@@ -107,25 +112,27 @@ class LLMService:
             
             content = (chat_completion.choices[0].message.content or "").strip()
             if not content:
-                return self._fallback_response(context)
+                return self._fallback_response(context, language)
             return content
             
         except Exception as e:
             print(f"LLM Error: {e}")
-            return self._fallback_response(context)
+            return self._fallback_response(context, language)
 
-    def _fallback_response(self, context: dict) -> str:
+    def _fallback_response(self, context: dict, language: str = DEFAULT_LANGUAGE) -> str:
         """Rule-based responses when LLM is offline or no memory exists."""
         if not context:
-            return "I don't have any memories or notes about that in your personal circle yet. Would you like me to remember them for you?"
-            
-        raw_name = context.get("name", "them")
-        name = str(raw_name).replace("_", " ").strip()
-        notes = context.get("notes", "")
+            return phrase("no_memory", language)
+        if not context.get("name"):
+            found = str(context.get("notes") or context.get("text") or "").replace("Found Info:", "").strip()
+            return found or phrase("no_memory", language)
+
+        name = str(context.get("name")).replace("_", " ").strip()
+        notes = context.get("notes", "") if language == DEFAULT_LANGUAGE else ""
         relation = context.get("relation", "")
         if relation and str(relation).lower() not in ["unspecified", "unknown", "none", ""]:
-            return f"That is {name}, your {relation}. {notes}".strip()
-        return f"That is {name}. {notes}".strip()
+            return f"{phrase('that_is_relation', language, name=name, relation=relation)} {notes}".strip()
+        return f"{phrase('that_is', language, name=name)} {notes}".strip()
 
 
     def classify_intent(self, user_text: str, history: List[dict]) -> IntentClassifier:

@@ -22,6 +22,10 @@ export default defineConfig({
       },
     },
   },
+  // Florence-2 runs in a module worker (src/services/florence.worker.js).
+  worker: {
+    format: 'es',
+  },
   build: {
     chunkSizeWarningLimit: 1200,
     rollupOptions: {

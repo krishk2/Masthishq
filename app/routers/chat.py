@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Optional
 from fastapi import APIRouter, Body, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.concurrency import run_in_threadpool
@@ -13,16 +14,20 @@ from app.services.reminder_service import reminder_service, family_timezone
 from app.services.reminder_time import describe, parse_iso_utc
 from app.services.biographer_service import biographer_service
 from app.services.auth_service import Scope, get_scope
+from app.core.languages import phrase, reply_language
 
 router = APIRouter(tags=["Chat & Conversation"])
 
 @router.post("/chat/query")
-async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(get_scope)):
+async def chat_query(text: str = Body(..., embed=True), language: Optional[str] = Body(None, embed=True),
+                     scope: Scope = Depends(get_scope)):
     """
     Process natural language queries via Agentic Router and synthesize speech response.
-    Uses only the caller's session and care circle.
+    Uses only the caller's session and care circle. Replies in the language of the
+    question's script, else `language`, else the user's saved language.
     """
     text = text.strip()
+    lang = reply_language(text, language, getattr(scope.user, "language", None))
     uid, cid = scope.user_id, scope.circle_id
     
     # 1. Retrieve Context (Entity Focus)
@@ -232,7 +237,7 @@ async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(g
     
     # 5. Generate Reply
     if intent.action == "SET_REMINDER":
-        final_text = f"I have set a reminder: {intent.query}."
+        final_text = phrase("reminder_set", lang, what=intent.query)
     else:
         if matches and not full_person:
             if matches[0].get("type") in ["agent_question", "system_notification", "vlm_observation"]:
@@ -242,15 +247,16 @@ async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(g
                 if not llm_context:
                     llm_context = {}
                 llm_context["notes"] = f"Found Info: {combined_text}"
-                final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context)
+                final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context, language=lang)
         else:
-            final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context)
+            final_text = await run_in_threadpool(llm_service.generate_response, user_text=text, context=llm_context, language=lang)
 
     # Keep a short per-user history (used for caregiver task suggestions)
     await run_in_threadpool(conversation_service.append_exchange, uid, cid, text, final_text)
 
     # 6. TTS Synthesis
-    voice_keywords = ["voice", "talk", "speak", "sound", "listen", "hear", "tell", "say"]
+    voice_keywords = ["voice", "talk", "speak", "sound", "listen", "hear", "tell", "say",
+                      "आवाज़", "आवाज", "सुनाइए", "सुनाओ", "గొంతు", "స్వరం", "వినిపించ"]
     voice_request = any(k in text.lower() for k in voice_keywords)
     
     final_audio = None
@@ -258,13 +264,14 @@ async def chat_query(text: str = Body(..., embed=True), scope: Scope = Depends(g
         final_audio = audio_base64
     elif final_text:
         try:
-            final_audio = await tts_service.generate_audio_base64(final_text)
+            final_audio = await tts_service.generate_audio_base64(final_text, lang)
         except Exception as e:
             print(f"TTS Failed: {e}", flush=True)
 
     return {
         "status": "success",
         "action": intent.action,
+        "language": lang,
         "text": final_text,
         "person": full_person,
         "audio_base64": final_audio,

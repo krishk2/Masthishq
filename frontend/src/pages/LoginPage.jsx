@@ -3,7 +3,8 @@ import { User, HeartHandshake, ArrowRight, Lock, Mail, Loader2, Sparkles, AlertC
 import { authService } from '../services/authService';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 
-const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
+const LoginPage = ({ onSelectRole, onTrySample, authNotice, onBackToLanding }) => {
+    const [sampleBusy, setSampleBusy] = useState(false);
     const [step, setStep] = useState('role_selection'); // 'role_selection', 'auth'
     const [role, setRole] = useState(null);
     const [isLogin, setIsLogin] = useState(true);
@@ -68,7 +69,7 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
         } catch (err) {
             console.error(err);
             if (err.response?.status === 401) {
-                setError("Incorrect email or password. Note: Demo accounts use password: password123. If registering a new account, switch to 'Create Account' above.");
+                setError("Incorrect email or password. If you are new here, choose 'Create an Account' below.");
             } else if (err.code === "ERR_NETWORK" || !err.response) {
                 setError("Unable to reach backend server. Please verify the backend is running.");
             } else {
@@ -257,25 +258,28 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
                                 )}
                             </button>
 
-                            {isLogin && (
+                            {isLogin && onTrySample && (
                                 <div className="demo-credentials-box">
                                     <div className="demo-header">
                                         <Sparkles size={14} className="text-amber-400" />
-                                        <span>Quick Demo Login</span>
+                                        <span>Just looking?</span>
                                     </div>
                                     <button
                                         type="button"
                                         className="demo-pill-btn"
-                                        onClick={() => {
-                                            setFormData({
-                                                ...formData,
-                                                email: role === 'patient' ? 'patient@example.com' : 'caregiver@example.com',
-                                                password: 'password123'
-                                            });
+                                        disabled={sampleBusy}
+                                        onClick={async () => {
+                                            setSampleBusy(true);
                                             setError("");
+                                            try {
+                                                await onTrySample(role);
+                                            } catch (err) {
+                                                setError(err.response?.data?.detail || "The sample family couldn't be prepared. Please try again.");
+                                                setSampleBusy(false);
+                                            }
                                         }}
                                     >
-                                        Fill Demo {role === 'patient' ? 'Patient' : 'Caregiver'} ({role === 'patient' ? 'patient@example.com' : 'caregiver@example.com'})
+                                        {sampleBusy ? 'Preparing a sample family…' : `Try a sample family as the ${role === 'patient' ? 'patient' : 'caregiver'}, no sign-up`}
                                     </button>
                                 </div>
                             )}
@@ -301,7 +305,7 @@ const LoginPage = ({ onSelectRole, authNotice, onBackToLanding }) => {
                     justify-content: center;
                     position: relative;
                     overflow-y: auto;
-                    font-family: 'Inter', system-ui, sans-serif;
+                    font-family: var(--font-body);
                     color: white;
                     padding: 30px 20px;
                     box-sizing: border-box;

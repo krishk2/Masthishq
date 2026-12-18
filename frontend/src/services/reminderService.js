@@ -50,9 +50,10 @@ export const reminderService = {
   },
 
   /** Create a reminder. dueTime is an ISO-8601 string with offset; repeat is 'none' | 'daily'. */
-  async createReminder({ text, dueTime = null, repeat = 'none', imageFile = null }) {
+  async createReminder({ text, dueTime = null, repeat = 'none', imageFile = null, voiceBlob = null }) {
     const formData = new FormData();
-    formData.append('text', text);
+    if (text) formData.append('text', text);
+    if (voiceBlob) formData.append('voice', voiceBlob, voiceFileName(voiceBlob));
     if (dueTime) formData.append('due_time', dueTime);
     formData.append('repeat', repeat || 'none');
     formData.append('timezone', currentTimezone());
@@ -63,7 +64,7 @@ export const reminderService = {
   },
 
   /** Change a reminder. Only the fields given are sent; removeImage drops the current photo. */
-  async updateReminder(id, { text, dueTime, repeat, imageFile, removeImage = false } = {}) {
+  async updateReminder(id, { text, dueTime, repeat, imageFile, removeImage = false, voiceBlob = null, removeVoice = false } = {}) {
     const formData = new FormData();
     if (text !== undefined) formData.append('text', text);
     // The timezone goes only with a new time picked here. On its own, a timezone moves the
@@ -79,8 +80,25 @@ export const reminderService = {
     } else if (removeImage) {
       formData.append('remove_image', 'true');
     }
+    if (voiceBlob) {
+      formData.append('voice', voiceBlob, voiceFileName(voiceBlob));
+    } else if (removeVoice) {
+      formData.append('remove_voice', 'true');
+    }
 
     const response = await apiClient.patch(`/reminders/${encodeURIComponent(id)}`, formData);
+    return response.data;
+  },
+
+  /** Reminders that fired recently and have not been marked as heard (shown in the patient's app). */
+  async listActiveReminders() {
+    const response = await apiClient.get('/reminders/active');
+    return response.data?.reminders || [];
+  },
+
+  /** Mark the latest firing of a reminder as heard. */
+  async acknowledgeReminder(id) {
+    const response = await apiClient.post(`/reminders/${encodeURIComponent(id)}/ack`);
     return response.data;
   },
 
@@ -102,6 +120,16 @@ export const reminderService = {
     }
   },
 };
+
+// Voice notes: Chrome/Firefox record WebM/Opus, Safari records MP4/AAC.
+function voiceFileName(blob) {
+  const type = (blob.type || '').toLowerCase();
+  if (type.includes('mp4') || type.includes('aac') || type.includes('m4a')) return 'voice-note.m4a';
+  if (type.includes('ogg')) return 'voice-note.ogg';
+  if (type.includes('mpeg') || type.includes('mp3')) return 'voice-note.mp3';
+  if (type.includes('wav')) return 'voice-note.wav';
+  return 'voice-note.webm';
+}
 
 function currentTimezone() {
   try {
